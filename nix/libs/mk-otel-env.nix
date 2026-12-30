@@ -1,3 +1,4 @@
+{ config, ... }:
 {
   flake.lib.mkOtelEnv =
     lib: services:
@@ -17,7 +18,7 @@
     else if (services.openobserve."openobserve".enable or false) then
       {
         OTEL_EXPORTER_OTLP_PROTOCOL = "http/protobuf";
-        OTEL_EXPORTER_OTLP_HEADERS = "Authorization=Basic YWRtaW5Ac2VydmljZXMtZmxha2UuY29tOkFkbWluMSFA";
+        OTEL_EXPORTER_OTLP_HEADERS = "Authorization=Basic ${(config.flake.lib.openobserveCredentials lib services).basicAuth}";
         OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = "http://${services.openobserve."openobserve".httpAddress}:${
           toString services.openobserve."openobserve".httpPort
         }/api/default/v1/traces";

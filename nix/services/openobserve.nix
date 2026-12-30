@@ -1,4 +1,9 @@
-{ inputs, config, ... }:
+{
+  self,
+  inputs,
+  config,
+  ...
+}:
 {
   flake.processComposeModules.openobserve =
     {
@@ -33,19 +38,23 @@
                 pkgs.jq
                 pkgs.findutils
               ];
+              # A password may hold a literal $.
+              excludeShellChecks = [ "SC2016" ];
               text = lib.concatMapStrings (
                 dashboard:
                 (title: api: curl: ''
                   ${curl} '${api}' | jq -r '.dashboards[] | select(.v5.title == "${title}") | .dashboardId' \
-                    | xargs -r -I{} ${curl} -X DELETE '${api}/{}' > /dev/null
+                    | xargs -r -IDASHBOARD_ID ${curl} -X DELETE '${api}/DASHBOARD_ID' > /dev/null
                   ${curl} -H 'Content-Type: application/json' -X POST --data-binary @${dashboard} '${api}' > /dev/null
                   echo "dashboard ${title}: imported"
                 '')
                   (builtins.fromJSON (builtins.readFile dashboard)).title
                   "http://${httpAddress}:${toString httpPort}/api/default/dashboards"
-                  "curl -fsS -u '${extraEnvironment.ZO_ROOT_USER_EMAIL or "admin@services-flake.com"}:${
-                    extraEnvironment.ZO_ROOT_USER_PASSWORD or "Admin1!@"
-                  }'"
+                  "curl -fsS -u ${
+                    lib.escapeShellArg (
+                      with self.lib.openobserveCredentials lib config.services; "${email}:${password}"
+                    )
+                  }"
               ) config.openobserve.dashboards;
             };
             depends_on."openobserve".condition = "process_healthy";

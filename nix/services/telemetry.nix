@@ -1,4 +1,9 @@
-{ inputs, config, ... }:
+{
+  self,
+  inputs,
+  config,
+  ...
+}:
 {
   flake.processComposeModules.telemetry =
     {
@@ -164,8 +169,8 @@
             lib.optionalString (config.services.openobserve."openobserve".enable or false) ''
 
               otelcol.auth.basic "openobserve" {
-                username = "admin@services-flake.com"
-                password = "Admin1!@"
+                username = ${builtins.toJSON (self.lib.openobserveCredentials lib config.services).email}
+                password = ${builtins.toJSON (self.lib.openobserveCredentials lib config.services).password}
               }
 
               otelcol.exporter.otlphttp "openobserve" {
