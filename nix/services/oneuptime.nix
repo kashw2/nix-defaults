@@ -72,6 +72,9 @@
         project.sources = [ ./_oneuptime/project.json ];
 
         telemetry-ingestion-key = {
+          # Named here, as the default is only worked out while there is exactly one
+          # project: a consumer adding its own must not leave the key without one.
+          project = "Default";
           createOmit = [ "secretKey" ];
           settings = [
             {
@@ -101,6 +104,7 @@
           NODE_ENV = "production";
 
           ONEUPTIME_SECRET = "oneuptime-secret";
+          ONEUPTIME_SETUP_TOKEN = "oneuptime-local-dev-setup";
           ENCRYPTION_SECRET = "oneuptime-encryption";
           REGISTER_PROBE_KEY = "oneuptime-register-probe";
 
@@ -319,6 +323,8 @@
                             value = admin.password;
                           };
                         };
+                        # Only a sign-up that holds it may create the first account.
+                        miscDataProps.setupToken = ONEUPTIME_SETUP_TOKEN;
                       }
                     )
                   } | tee "$body" || rejected=1

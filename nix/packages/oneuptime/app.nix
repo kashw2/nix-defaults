@@ -13,7 +13,7 @@
 
         nodejs = pkgs.nodejs_26;
 
-        npmDepsHash = "sha256-tmU0Q1ETPqkrZPr3uATZshhtrhfqoSve06V4tzT2hEE=";
+        npmDepsHash = "sha256-TyDSebrKiLOOrsooSqwvEABrgWBYuy8NCkfIO90u6Jc=";
 
         nativeBuildInputs = [ pkgs.makeWrapper ];
 
@@ -21,21 +21,62 @@
           # unpackPhase only makes sourceRoot writable, and Common sits outside it.
           chmod -R u+w ..
 
-          substituteInPlace FeatureSet/Dashboard/src/Components/SessionReplay/ReplayStage.tsx \
-            --replace-fail "img-src data: blob:;" "img-src data: blob: http: https:;"
-
-          substituteInPlace FeatureSet/Telemetry/Services/OtelProfilesIngestService.ts \
-            --replace-fail 'const date: Date = OneUptimeDate.fromUnixNano(numericValue);' 'let date: Date = OneUptimeDate.fromUnixNano(numericValue); if (Number.isNaN(date.getTime())) { numericValue = OneUptimeDate.getCurrentDateAsUnixNano(); date = OneUptimeDate.fromUnixNano(numericValue); }'
-
+          # The exceptions views only read Services by id, so RUM applications are read alongside them.
           substituteInPlace FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsDashboard.tsx \
-            --replace-fail 'import Service from "Common/Models/DatabaseModels/Service";' 'import Service from "Common/Models/DatabaseModels/Service"; import RumApplication from "Common/Models/DatabaseModels/RumApplication";' \
-            --replace-fail 'setServices(result.data);' 'const rumResult: ListResult<RumApplication> = await ModelAPI.getList<RumApplication>({ modelType: RumApplication, query: { projectId: ProjectUtil.getCurrentProjectId()! }, select: { _id: true, name: true }, sort: { name: SortOrder.Ascending }, skip: 0, limit: LIMIT_PER_PROJECT }); setServices([...result.data, ...rumResult.data.map((app: RumApplication): Service => { const rumService: Service = new Service(); rumService.id = app.id!; rumService.name = app.name || ""; return rumService; })]);'
+            --replace-fail 'import Service from "Common/Models/DatabaseModels/Service";' 'import Service from "Common/Models/DatabaseModels/Service"; import { readServicesAndRumApplications } from "../../Utils/RumApplicationsAsServices";' \
+            --replace-fail 'await RecordsById.read<Service>({' 'await readServicesAndRumApplications({'
 
-          # ExceptionsViewer loads its five model lists in one Promise.all, so the
-          # RUM applications are fetched alongside it rather than in place of it.
           substituteInPlace FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsViewer.tsx \
-            --replace-fail 'import Service from "Common/Models/DatabaseModels/Service";' 'import Service from "Common/Models/DatabaseModels/Service"; import RumApplication from "Common/Models/DatabaseModels/RumApplication";' \
-            --replace-fail 'setServices(serviceResult.data || []);' 'const rumResult: ModelListResult<RumApplication> = await ModelAPI.getList<RumApplication>({ modelType: RumApplication, query: { projectId }, limit: LIMIT_PER_PROJECT, skip: 0, select: { _id: true, name: true }, sort: { name: SortOrder.Ascending } }); setServices([...(serviceResult.data || []), ...(rumResult.data || []).map((app: RumApplication): Service => { const rumService: Service = new Service(); rumService.id = app.id!; rumService.name = app.name || ""; return rumService; })]);'
+            --replace-fail 'import Service from "Common/Models/DatabaseModels/Service";' 'import Service from "Common/Models/DatabaseModels/Service"; import { readRumApplicationsAsServices } from "../../Utils/RumApplicationsAsServices";' \
+            --replace-fail 'const servicesOnPage: TelemetryServicesOnPage = useTelemetryServicesOnPage();' 'const servicesOnPage: TelemetryServicesOnPage = useTelemetryServicesOnPage(); const [rumServices, setRumServices] = useState<Array<Service>>([]);' \
+            --replace-fail 'void servicesOnPage.readServicesOf(serviceIdsOnPage);' 'void servicesOnPage.readServicesOf(serviceIdsOnPage); void readRumApplicationsAsServices(serviceIdsOnPage).then(setRumServices);' \
+            --replace-fail 'of serviceNameSearch.services) {' 'of [...rumServices, ...serviceNameSearch.services]) {' \
+            --replace-fail '    serviceNameSearch.services,' '    serviceNameSearch.services, rumServices,'
+
+          cp ${./patches/RumApplicationsAsServices.ts} FeatureSet/Dashboard/src/Utils/RumApplicationsAsServices.ts
+
+          # Without ONEUPTIME_DEFAULT_INGESTION_KEY these change nothing. With it, telemetry
+          # sent with no key, or one that is not known, is taken as if sent with that key.
+          substituteInPlace ../Common/Server/Middleware/TelemetryIngest.ts \
+            --replace-fail 'req.headers["x-oneuptime-ingestion-key"] as' '(req.headers["x-oneuptime-ingestion-key"] || process.env["ONEUPTIME_DEFAULT_INGESTION_KEY"]) as' \
+            --replace-fail 'TelemetryIngestionKeyService.getPolicyFromSecretKey(' 'TelemetryIngestionKeyService.getPolicyFromSecretKeyOrDefault('
+
+          substituteInPlace FeatureSet/Telemetry/GrpcServer.ts \
+            --replace-fail 'ingestionKeyValues[0]?.toString();' 'ingestionKeyValues[0]?.toString() || process.env["ONEUPTIME_DEFAULT_INGESTION_KEY"];' \
+            --replace-fail 'TelemetryIngestionKeyService.getPolicyFromSecretKey(' 'TelemetryIngestionKeyService.getPolicyFromSecretKeyOrDefault('
+
+          substituteInPlace ../Common/Server/Services/TelemetryIngestionKeyService.ts \
+            --replace-fail 'public async getProjectIdFromSecretKey(' 'public async getPolicyFromSecretKeyOrDefault(secretKey: string): Promise<TelemetryIngestionKeyPolicy | null> {
+              const policy: TelemetryIngestionKeyPolicy | null = await this.getPolicyFromSecretKey(secretKey);
+              const defaultKey: string | undefined = process.env["ONEUPTIME_DEFAULT_INGESTION_KEY"];
+              return policy || !defaultKey ? policy : await this.getPolicyFromSecretKey(defaultKey);
+            }
+
+            @CaptureSpan()
+            public async getProjectIdFromSecretKey('
+
+          # Signs a local browser in as ONEUPTIME_AUTO_LOGIN_EMAIL, and refuses while that is unset.
+          substituteInPlace FeatureSet/Identity/API/Authentication.ts \
+            --replace-fail 'export default router;' "$(cat ${./patches/auto-login.ts})"
+
+          substituteInPlace FeatureSet/Accounts/src/Pages/Login.tsx \
+            --replace-fail '} from "Common/UI/Config";' '  IDENTITY_URL,
+            } from "Common/UI/Config";' \
+            --replace-fail 'const isMagicLinkTurnedOff: boolean =' 'React.useEffect(() => {
+              if (UserUtil.isLoggedIn()) {
+                return;
+              }
+
+              API.post<JSONObject>({ url: URL.fromURL(IDENTITY_URL).addRoute("/auto-login"), data: {} })
+                .then((result: HTTPResponse<JSONObject> | HTTPErrorResponse) => {
+                  if (!(result instanceof HTTPErrorResponse)) {
+                    LoginUtil.login({ user: result.data });
+                  }
+                })
+                .catch(() => {});
+            }, []);
+
+            const isMagicLinkTurnedOff: boolean ='
         '';
 
         # Common and the six frontends are separate npm projects that depend on
@@ -66,13 +107,13 @@
                   }
                 )
                 {
-                  "Common" = "sha256-TuFMlTUbWKlqLmm4nDR0Nxye2w0acmngFDFvfXkmkIQ=";
-                  "App/FeatureSet/Accounts" = "sha256-s3FMX9Q18ul+9Mozi6bCbjh+XJuLBSxVAWEflftB62c=";
-                  "App/FeatureSet/AdminDashboard" = "sha256-2tecXiNkajkuyp95QdEvHtYi3a/5P7SK7bD+3dMDT/4=";
-                  "App/FeatureSet/BrowserRecorder" = "sha256-2ySF3/FNe4Om1g/8q4N+Ws9IcumS64/IUuKoiLqJFAI=";
-                  "App/FeatureSet/Dashboard" = "sha256-ZTx1mqBlB8ewzLCzPdgPxTGguEPLbJ/NaKR6O/fs2sQ=";
-                  "App/FeatureSet/PublicDashboard" = "sha256-ZWqJJd5d+MrzafhriFSBcGfrWYCaudyQ623N4VFcKhU=";
-                  "App/FeatureSet/StatusPage" = "sha256-Khlu2UFugyhEcROuREucPmaK+Rc9ft/kfvAeI4Z9C3I=";
+                  "Common" = "sha256-eOSvmtZxmPc39LJfLnBNrQ5rrYHEowV2UR9XBlYRDBA=";
+                  "App/FeatureSet/Accounts" = "sha256-ls+Y6V2kpSUCQvn8A7WVt4sFKx4puPnFVkBPWFFoFrA=";
+                  "App/FeatureSet/AdminDashboard" = "sha256-qmn2HG0+VvC7A9s+otEXVJCg92on5/KQOPjVqU3PCp8=";
+                  "App/FeatureSet/BrowserRecorder" = "sha256-uCBKC5UoERvFHA0TkSgvEuxT3ISZ1qe52GYXNjEfuEI=";
+                  "App/FeatureSet/Dashboard" = "sha256-fLp38NVIWVBeKi60ng8DpQuu8tVe4G9MGfhJEllD6ns=";
+                  "App/FeatureSet/PublicDashboard" = "sha256-gTduh2gb946u4+wZAIFaskYibE2oXUcbwRzWnBz5GSE=";
+                  "App/FeatureSet/StatusPage" = "sha256-6FHeE5k4t+5aREwWu28ulmOhQ/JwxrUROB8hM0tMt4c=";
                 }
             )
         );
@@ -90,6 +131,10 @@
           # The same generator stamps a wall-clock timestamp nothing reads.
           sed -i 's/^ \* Generated at: .*/ * Generated at: (reproducible build)/' \
             FeatureSet/Dashboard/public/sw.js
+
+          # Read at runtime by the docs and the API reference.
+          node ../Common/Scripts/build-mermaid-browser.js
+          npm run build-docs-css
         '';
 
         installPhase = ''

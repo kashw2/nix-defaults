@@ -1,12 +1,12 @@
 {
   flake.lib.oneuptime = pkgs: rec {
-    version = "14.0.10";
+    version = "18.7.6";
 
     src = pkgs.fetchFromGitHub {
       owner = "OneUptime";
       repo = "oneuptime";
       tag = version;
-      hash = "sha256-AcbAL+jsYsEoSIcIcWU2xypWt232Fi/5+bVt0Unnojk=";
+      hash = "sha256-gqjUg10qR8oEMPdtTlbCnl1nY56aNYto5l0kALdFWL8=";
     };
 
     meta = {

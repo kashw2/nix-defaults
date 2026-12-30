@@ -11,7 +11,7 @@
 
         sourceRoot = "${finalAttrs.src.name}/agents/InfrastructureAgent";
 
-        vendorHash = "sha256-44Z1GWZcSCh+AFfsxwJIMw9pqzgg2IuzkQEpCUOephk=";
+        vendorHash = "sha256-FyJssgfjDB1MO6endcmess7DlttuRNuSSPe9N/GC/cU=";
 
         meta = (config.flake.lib.oneuptime pkgs).meta // {
           description = "Agent that reports host metrics to a OneUptime server";

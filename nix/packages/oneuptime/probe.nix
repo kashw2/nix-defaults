@@ -13,7 +13,7 @@
 
         nodejs = pkgs.nodejs_26;
 
-        npmDepsHash = "sha256-HbMI7ZfS+5I16nTEWUZQ1evRRlinI41/5RNpwdkvpP8=";
+        npmDepsHash = "sha256-NZrFZ/K5FCIICa0ciWcMauyAMKPwLGJ0FlWaJl620KU=";
 
         # The one optional dependency is msnodesqlv8, a native driver needing unixODBC.
         npmFlags = [ "--omit=optional" ];
@@ -32,7 +32,7 @@
               pkgs.fetchNpmDeps {
                 name = "oneuptime-common-npm-deps-${finalAttrs.version}";
                 src = "${finalAttrs.src}/packages/Common";
-                hash = "sha256-APolLZbF0BWeN/bkSMelVOjc4TUEBlwcPcniq5+Ba1Y=";
+                hash = "sha256-/2s0V0M3FrIkxNQJMieJOYcbwjT3BGde8AZNKmQJXlk=";
               }
             }
             npmFlags=""
