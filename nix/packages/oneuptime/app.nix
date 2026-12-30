@@ -102,6 +102,15 @@
           cp -a ../Common $out/lib/oneuptime/Common
           cp -a . $out/lib/oneuptime/App
 
+          # The install scripts the app serves at /install. Copied without their modes, as
+          # patchShebangs would point executable ones at this machine's store.
+          for dir in agents HelmChart/AirGap HelmChart/Public packages/{CLI,Probe,Runner}/Install; do
+            install -d "$out/lib/oneuptime/$(dirname "$dir")"
+            cp -r --no-preserve=mode "../../$dir" "$out/lib/oneuptime/$dir"
+          done
+          substituteInPlace $out/lib/oneuptime/App/FeatureSet/Install/Config.ts \
+            --replace-fail '"/usr/src"' "\"$out/lib/oneuptime\""
+
           # Some FeatureSets and Common resolve views, assets and docs against the Docker image's WORKDIR rather than their own location.
           find $out/lib/oneuptime -type f \( -name '*.ts' -o -name '*.ejs' \) \
             -not -path '*/node_modules/*' -not -path '*/Tests/*' \
