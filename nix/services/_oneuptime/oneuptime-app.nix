@@ -35,6 +35,13 @@
       description = "Key other services send OpenTelemetry data in with. Provisioned with the app, to reference rather than set.";
     };
 
+    apiKey = lib.mkOption {
+      type = lib.types.str;
+      default = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+      readOnly = true;
+      description = "Key the OneUptime API takes in the `apikey` header, with full access to its project. Provisioned with the app, to reference rather than set. For local development only.";
+    };
+
     disableAuth = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -64,6 +71,7 @@
       environment = {
         PORT = toString config.port;
         NODE_OPTIONS = "--max-old-space-size=8096";
+        ONEUPTIME_DEFAULT_API_KEY = config.apiKey;
       }
       // lib.optionalAttrs config.disableAuth {
         ONEUPTIME_DEFAULT_INGESTION_KEY = config.telemetryIngestionKey;
