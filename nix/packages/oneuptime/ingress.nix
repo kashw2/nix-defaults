@@ -20,6 +20,7 @@
 
         buildCommand = ''
           export HOST=127.0.0.1
+          export HOST_SERVER_NAME=127.0.0.1
           export APP_PORT=${toString finalAttrs.passthru.appPort}
           export HOME_PORT=${toString finalAttrs.passthru.appPort}
           export SERVER_APP_HOSTNAME=127.0.0.1
@@ -42,7 +43,7 @@
           export SERVER_NAMES_HASH_MAX_SIZE=2048
 
           # Upstream's entrypoint drops the sections whose setting is off. All of them are
-          # here, and with no HOST_SERVER_NAME neither are the guards that compare to it.
+          # here, and so are the guards that turn away other hosts.
           sed \
             -e '/# BEGIN upstream-keepalive/,/# END upstream-keepalive/d' \
             -e '/# BEGIN status-page-proxy-cache/,/# END status-page-proxy-cache/d' \
