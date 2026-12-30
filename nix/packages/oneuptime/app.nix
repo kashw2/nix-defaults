@@ -17,66 +17,24 @@
 
         nativeBuildInputs = [ pkgs.makeWrapper ];
 
+        patches = [
+          # The exceptions views only read Services by id, so RUM applications had no name.
+          ./patches/rum-application-names.patch
+          # Takes telemetry with no known key as ONEUPTIME_DEFAULT_INGESTION_KEY, when that is set.
+          ./patches/default-ingestion-key.patch
+          # Signs a local browser in as ONEUPTIME_AUTO_LOGIN_EMAIL, when that is set.
+          ./patches/auto-login.patch
+        ];
+
+        # The patches reach into Common, which sits outside sourceRoot: they apply from the
+        # repository's root, and unpackPhase only makes sourceRoot writable.
+        prePatch = ''
+          cd ../..
+          chmod -R u+w .
+        '';
+
         postPatch = ''
-          # unpackPhase only makes sourceRoot writable, and Common sits outside it.
-          chmod -R u+w ..
-
-          # The exceptions views only read Services by id, so RUM applications are read alongside them.
-          substituteInPlace FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsDashboard.tsx \
-            --replace-fail 'import Service from "Common/Models/DatabaseModels/Service";' 'import Service from "Common/Models/DatabaseModels/Service"; import { readServicesAndRumApplications } from "../../Utils/RumApplicationsAsServices";' \
-            --replace-fail 'await RecordsById.read<Service>({' 'await readServicesAndRumApplications({'
-
-          substituteInPlace FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsViewer.tsx \
-            --replace-fail 'import Service from "Common/Models/DatabaseModels/Service";' 'import Service from "Common/Models/DatabaseModels/Service"; import { readRumApplicationsAsServices } from "../../Utils/RumApplicationsAsServices";' \
-            --replace-fail 'const servicesOnPage: TelemetryServicesOnPage = useTelemetryServicesOnPage();' 'const servicesOnPage: TelemetryServicesOnPage = useTelemetryServicesOnPage(); const [rumServices, setRumServices] = useState<Array<Service>>([]);' \
-            --replace-fail 'void servicesOnPage.readServicesOf(serviceIdsOnPage);' 'void servicesOnPage.readServicesOf(serviceIdsOnPage); void readRumApplicationsAsServices(serviceIdsOnPage).then(setRumServices);' \
-            --replace-fail 'of serviceNameSearch.services) {' 'of [...rumServices, ...serviceNameSearch.services]) {' \
-            --replace-fail '    serviceNameSearch.services,' '    serviceNameSearch.services, rumServices,'
-
-          cp ${./patches/RumApplicationsAsServices.ts} FeatureSet/Dashboard/src/Utils/RumApplicationsAsServices.ts
-
-          # Without ONEUPTIME_DEFAULT_INGESTION_KEY these change nothing. With it, telemetry
-          # sent with no key, or one that is not known, is taken as if sent with that key.
-          substituteInPlace ../Common/Server/Middleware/TelemetryIngest.ts \
-            --replace-fail 'req.headers["x-oneuptime-ingestion-key"] as' '(req.headers["x-oneuptime-ingestion-key"] || process.env["ONEUPTIME_DEFAULT_INGESTION_KEY"]) as' \
-            --replace-fail 'TelemetryIngestionKeyService.getPolicyFromSecretKey(' 'TelemetryIngestionKeyService.getPolicyFromSecretKeyOrDefault('
-
-          substituteInPlace FeatureSet/Telemetry/GrpcServer.ts \
-            --replace-fail 'ingestionKeyValues[0]?.toString();' 'ingestionKeyValues[0]?.toString() || process.env["ONEUPTIME_DEFAULT_INGESTION_KEY"];' \
-            --replace-fail 'TelemetryIngestionKeyService.getPolicyFromSecretKey(' 'TelemetryIngestionKeyService.getPolicyFromSecretKeyOrDefault('
-
-          substituteInPlace ../Common/Server/Services/TelemetryIngestionKeyService.ts \
-            --replace-fail 'public async getProjectIdFromSecretKey(' 'public async getPolicyFromSecretKeyOrDefault(secretKey: string): Promise<TelemetryIngestionKeyPolicy | null> {
-              const policy: TelemetryIngestionKeyPolicy | null = await this.getPolicyFromSecretKey(secretKey);
-              const defaultKey: string | undefined = process.env["ONEUPTIME_DEFAULT_INGESTION_KEY"];
-              return policy || !defaultKey ? policy : await this.getPolicyFromSecretKey(defaultKey);
-            }
-
-            @CaptureSpan()
-            public async getProjectIdFromSecretKey('
-
-          # Signs a local browser in as ONEUPTIME_AUTO_LOGIN_EMAIL, and refuses while that is unset.
-          substituteInPlace FeatureSet/Identity/API/Authentication.ts \
-            --replace-fail 'export default router;' "$(cat ${./patches/auto-login.ts})"
-
-          substituteInPlace FeatureSet/Accounts/src/Pages/Login.tsx \
-            --replace-fail '} from "Common/UI/Config";' '  IDENTITY_URL,
-            } from "Common/UI/Config";' \
-            --replace-fail 'const isMagicLinkTurnedOff: boolean =' 'React.useEffect(() => {
-              if (UserUtil.isLoggedIn()) {
-                return;
-              }
-
-              API.post<JSONObject>({ url: URL.fromURL(IDENTITY_URL).addRoute("/auto-login"), data: {} })
-                .then((result: HTTPResponse<JSONObject> | HTTPErrorResponse) => {
-                  if (!(result instanceof HTTPErrorResponse)) {
-                    LoginUtil.login({ user: result.data });
-                  }
-                })
-                .catch(() => {});
-            }, []);
-
-            const isMagicLinkTurnedOff: boolean ='
+          cd packages/App
         '';
 
         # Common and the six frontends are separate npm projects that depend on
