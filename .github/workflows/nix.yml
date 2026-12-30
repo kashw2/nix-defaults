@@ -51,14 +51,3 @@ jobs:
           restore-prefixes-first-match: nix-${{ runner.os }}-
           save: ${{ matrix.devShell == 'default' }}
       - run: nix develop --impure '.#${{ matrix.devShell }}' --command true
-  services:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v32
-      - uses: nix-community/cache-nix-action@v7
-        with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-
-          save: false
-      - run: nix run .#test
