@@ -1,5 +1,8 @@
 name: Nix
 on:
+  # Caches saved by a pull request are only visible to that pull request, while those saved on main are visible to all
+  push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 concurrency:
