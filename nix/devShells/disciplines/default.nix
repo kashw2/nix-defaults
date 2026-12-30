@@ -1,6 +1,12 @@
-_: {
+{ self, ... }:
+{
   perSystem =
-    { pkgs, self', ... }:
+    {
+      config,
+      pkgs,
+      self',
+      ...
+    }:
     {
       devShells.discipline-default = pkgs.mkShell {
         # Import every devShell we provide to consumers under `default`
@@ -17,6 +23,8 @@ _: {
             ) (builtins.attrNames (builtins.readDir ./.))
           )
         );
+
+        env = self.lib.mkOtelEnv pkgs.lib config.process-compose."default".services;
       };
     };
 }

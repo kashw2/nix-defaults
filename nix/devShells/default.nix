@@ -1,6 +1,12 @@
-_: {
+{ self, ... }:
+{
   perSystem =
-    { pkgs, self', ... }:
+    {
+      config,
+      pkgs,
+      self',
+      ...
+    }:
     {
       devShells.default = pkgs.mkShell {
         # Aggregate every sub-directory's top-level shell into `default`.
@@ -10,6 +16,8 @@ _: {
             builtins.filter (pkgs.lib.hasSuffix "-default") (builtins.attrNames self'.devShells)
           )
           ++ [ self'.devShells.base ];
+
+        env = self.lib.mkOtelEnv pkgs.lib config.process-compose."default".services;
       };
     };
 }
