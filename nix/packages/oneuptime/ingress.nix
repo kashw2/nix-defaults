@@ -23,23 +23,42 @@
           export APP_PORT=${toString finalAttrs.passthru.appPort}
           export HOME_PORT=${toString finalAttrs.passthru.appPort}
           export SERVER_APP_HOSTNAME=127.0.0.1
+          export SERVER_APP_REALTIME_HOSTNAME=127.0.0.1
+          export SERVER_INGEST_HOSTNAME=127.0.0.1
+          export INGEST_PORT=${toString finalAttrs.passthru.appPort}
           export SERVER_HOME_HOSTNAME=127.0.0.1
           export BACKEND_APP_TARGET='$backend_app'
-          export BACKEND_APP_GRPC_TARGET='$backend_app_grpc'
+          export BACKEND_APP_REALTIME_TARGET='$backend_app'
+          export BACKEND_INGEST_TARGET='$backend_ingest'
+          export BACKEND_INGEST_GRPC_TARGET='$backend_ingest_grpc'
           export BILLING_ENABLED=false
           export NGINX_LISTEN_ADDRESS=127.0.0.1:
           export NGINX_INGEST_ACCESS_LOG=on
           export NGINX_RESOLVER=127.0.0.1
+          export NGINX_HTTP2=on
+          export NGINX_SSL_PROTOCOLS="TLSv1.2 TLSv1.3"
+          export NGINX_SSL_ECDH_CURVE=X25519:prime256v1:secp384r1:secp521r1
           export SERVER_NAMES_HASH_BUCKET_SIZE=128
           export SERVER_NAMES_HASH_MAX_SIZE=2048
 
-          sed '/# BEGIN upstream-keepalive/,/# END upstream-keepalive/d' \
+          # Upstream's entrypoint drops the sections whose setting is off. All of them are
+          # here, and with no HOST_SERVER_NAME neither are the guards that compare to it.
+          sed \
+            -e '/# BEGIN upstream-keepalive/,/# END upstream-keepalive/d' \
+            -e '/# BEGIN status-page-proxy-cache/,/# END status-page-proxy-cache/d' \
+            -e '/# BEGIN edge-rate-limit/,/# END edge-rate-limit/d' \
+            -e '/# BEGIN otlp-grpc/,/# END otlp-grpc/d' \
+            -e '/# BEGIN proxy-protocol-/,/# END proxy-protocol-/d' \
+            -e '/# BEGIN primary-internal-host-guard/,/# END primary-internal-host-guard/d' \
+            -e '/# BEGIN custom-domain-http-guard/,/# END custom-domain-http-guard/d' \
+            -e '/# BEGIN trusted-edge-only/,/# END trusted-edge-only/d' \
             ${finalAttrs.src}/packages/Nginx/default.conf.template > template
 
           envsubst "$(grep -oE '\$\{[A-Z_][A-Z0-9_]*\}' template | sort -u | tr '\n' ' ')" \
             < template \
             | sed \
               -e 's#/var/log/nginx/#${finalAttrs.passthru.dataDir}/#g' \
+              -e 's#/var/cache/nginx/#${finalAttrs.passthru.dataDir}/#g' \
               -e 's#/etc/nginx/certs/#${finalAttrs.passthru.dataDir}/certs/#g' \
               -e 's#^\([[:space:]]*listen[[:space:]][^;]*[^0-9]\)7849\([^0-9]\)#\1${toString finalAttrs.passthru.port}\2#' \
             > servers.conf
@@ -53,6 +72,7 @@
               -e '/include[[:space:]]*\/etc\/nginx\/mime\.types;/d' \
               -e '/include[[:space:]]*\/etc\/nginx\/conf\.d\/default\.conf;/d' \
               -e 's#/var/log/nginx/#${finalAttrs.passthru.dataDir}/#g' \
+              -e 's#/var/cache/nginx/#${finalAttrs.passthru.dataDir}/#g' \
             > http.conf
 
           cat http.conf servers.conf > $out

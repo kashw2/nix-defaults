@@ -13,7 +13,7 @@
 
         nodejs = pkgs.nodejs_26;
 
-        npmDepsHash = "sha256-KHAezDX8aFIGvhnzb3CWC7nF47sJQ6RMt2V97eqBSnQ=";
+        npmDepsHash = "sha256-k9zOPvl6+s9WAakvzaAVsfL1mM5B0NRZmGGCXRe/eak=";
 
         npmBuildScript = "compile";
 

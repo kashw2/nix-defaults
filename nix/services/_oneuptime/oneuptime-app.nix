@@ -30,9 +30,15 @@
 
     telemetryIngestionKey = lib.mkOption {
       type = lib.types.str;
-      default = "6f2a1d84-9b3c-4e57-8a10-c4d2e5f70b93";
+      default = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
       readOnly = true;
       description = "Key other services send OpenTelemetry data in with. Provisioned with the app, to reference rather than set.";
+    };
+
+    disableAuth = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Take telemetry sent without a known ingestion key, and sign browsers on this machine in as the admin. For local development only.";
     };
 
     extraEnvironment = lib.mkOption {
@@ -58,6 +64,10 @@
       environment = {
         PORT = toString config.port;
         NODE_OPTIONS = "--max-old-space-size=8096";
+      }
+      // lib.optionalAttrs config.disableAuth {
+        ONEUPTIME_DEFAULT_INGESTION_KEY = config.telemetryIngestionKey;
+        ONEUPTIME_AUTO_LOGIN_EMAIL = config.admin.email;
       }
       // config.extraEnvironment;
 

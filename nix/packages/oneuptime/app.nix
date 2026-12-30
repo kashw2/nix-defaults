@@ -13,29 +13,28 @@
 
         nodejs = pkgs.nodejs_26;
 
-        npmDepsHash = "sha256-tmU0Q1ETPqkrZPr3uATZshhtrhfqoSve06V4tzT2hEE=";
+        npmDepsHash = "sha256-TyDSebrKiLOOrsooSqwvEABrgWBYuy8NCkfIO90u6Jc=";
 
         nativeBuildInputs = [ pkgs.makeWrapper ];
 
+        patches = [
+          # The exceptions views only read Services by id, so RUM applications had no name.
+          ./patches/rum-application-names.patch
+          # Takes telemetry with no known key as ONEUPTIME_DEFAULT_INGESTION_KEY, when that is set.
+          ./patches/default-ingestion-key.patch
+          # Signs a local browser in as ONEUPTIME_AUTO_LOGIN_EMAIL, when that is set.
+          ./patches/auto-login.patch
+        ];
+
+        # The patches reach into Common, which sits outside sourceRoot: they apply from the
+        # repository's root, and unpackPhase only makes sourceRoot writable.
+        prePatch = ''
+          cd ../..
+          chmod -R u+w .
+        '';
+
         postPatch = ''
-          # unpackPhase only makes sourceRoot writable, and Common sits outside it.
-          chmod -R u+w ..
-
-          substituteInPlace FeatureSet/Dashboard/src/Components/SessionReplay/ReplayStage.tsx \
-            --replace-fail "img-src data: blob:;" "img-src data: blob: http: https:;"
-
-          substituteInPlace FeatureSet/Telemetry/Services/OtelProfilesIngestService.ts \
-            --replace-fail 'const date: Date = OneUptimeDate.fromUnixNano(numericValue);' 'let date: Date = OneUptimeDate.fromUnixNano(numericValue); if (Number.isNaN(date.getTime())) { numericValue = OneUptimeDate.getCurrentDateAsUnixNano(); date = OneUptimeDate.fromUnixNano(numericValue); }'
-
-          substituteInPlace FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsDashboard.tsx \
-            --replace-fail 'import Service from "Common/Models/DatabaseModels/Service";' 'import Service from "Common/Models/DatabaseModels/Service"; import RumApplication from "Common/Models/DatabaseModels/RumApplication";' \
-            --replace-fail 'setServices(result.data);' 'const rumResult: ListResult<RumApplication> = await ModelAPI.getList<RumApplication>({ modelType: RumApplication, query: { projectId: ProjectUtil.getCurrentProjectId()! }, select: { _id: true, name: true }, sort: { name: SortOrder.Ascending }, skip: 0, limit: LIMIT_PER_PROJECT }); setServices([...result.data, ...rumResult.data.map((app: RumApplication): Service => { const rumService: Service = new Service(); rumService.id = app.id!; rumService.name = app.name || ""; return rumService; })]);'
-
-          # ExceptionsViewer loads its five model lists in one Promise.all, so the
-          # RUM applications are fetched alongside it rather than in place of it.
-          substituteInPlace FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsViewer.tsx \
-            --replace-fail 'import Service from "Common/Models/DatabaseModels/Service";' 'import Service from "Common/Models/DatabaseModels/Service"; import RumApplication from "Common/Models/DatabaseModels/RumApplication";' \
-            --replace-fail 'setServices(serviceResult.data || []);' 'const rumResult: ModelListResult<RumApplication> = await ModelAPI.getList<RumApplication>({ modelType: RumApplication, query: { projectId }, limit: LIMIT_PER_PROJECT, skip: 0, select: { _id: true, name: true }, sort: { name: SortOrder.Ascending } }); setServices([...(serviceResult.data || []), ...(rumResult.data || []).map((app: RumApplication): Service => { const rumService: Service = new Service(); rumService.id = app.id!; rumService.name = app.name || ""; return rumService; })]);'
+          cd packages/App
         '';
 
         # Common and the six frontends are separate npm projects that depend on
@@ -66,13 +65,13 @@
                   }
                 )
                 {
-                  "Common" = "sha256-TuFMlTUbWKlqLmm4nDR0Nxye2w0acmngFDFvfXkmkIQ=";
-                  "App/FeatureSet/Accounts" = "sha256-s3FMX9Q18ul+9Mozi6bCbjh+XJuLBSxVAWEflftB62c=";
-                  "App/FeatureSet/AdminDashboard" = "sha256-2tecXiNkajkuyp95QdEvHtYi3a/5P7SK7bD+3dMDT/4=";
-                  "App/FeatureSet/BrowserRecorder" = "sha256-2ySF3/FNe4Om1g/8q4N+Ws9IcumS64/IUuKoiLqJFAI=";
-                  "App/FeatureSet/Dashboard" = "sha256-ZTx1mqBlB8ewzLCzPdgPxTGguEPLbJ/NaKR6O/fs2sQ=";
-                  "App/FeatureSet/PublicDashboard" = "sha256-ZWqJJd5d+MrzafhriFSBcGfrWYCaudyQ623N4VFcKhU=";
-                  "App/FeatureSet/StatusPage" = "sha256-Khlu2UFugyhEcROuREucPmaK+Rc9ft/kfvAeI4Z9C3I=";
+                  "Common" = "sha256-eOSvmtZxmPc39LJfLnBNrQ5rrYHEowV2UR9XBlYRDBA=";
+                  "App/FeatureSet/Accounts" = "sha256-ls+Y6V2kpSUCQvn8A7WVt4sFKx4puPnFVkBPWFFoFrA=";
+                  "App/FeatureSet/AdminDashboard" = "sha256-qmn2HG0+VvC7A9s+otEXVJCg92on5/KQOPjVqU3PCp8=";
+                  "App/FeatureSet/BrowserRecorder" = "sha256-uCBKC5UoERvFHA0TkSgvEuxT3ISZ1qe52GYXNjEfuEI=";
+                  "App/FeatureSet/Dashboard" = "sha256-fLp38NVIWVBeKi60ng8DpQuu8tVe4G9MGfhJEllD6ns=";
+                  "App/FeatureSet/PublicDashboard" = "sha256-gTduh2gb946u4+wZAIFaskYibE2oXUcbwRzWnBz5GSE=";
+                  "App/FeatureSet/StatusPage" = "sha256-6FHeE5k4t+5aREwWu28ulmOhQ/JwxrUROB8hM0tMt4c=";
                 }
             )
         );
@@ -90,6 +89,10 @@
           # The same generator stamps a wall-clock timestamp nothing reads.
           sed -i 's/^ \* Generated at: .*/ * Generated at: (reproducible build)/' \
             FeatureSet/Dashboard/public/sw.js
+
+          # Read at runtime by the docs and the API reference.
+          node ../Common/Scripts/build-mermaid-browser.js
+          npm run build-docs-css
         '';
 
         installPhase = ''
@@ -98,6 +101,15 @@
           install -d $out/lib/oneuptime
           cp -a ../Common $out/lib/oneuptime/Common
           cp -a . $out/lib/oneuptime/App
+
+          # The install scripts the app serves at /install. Copied without their modes, as
+          # patchShebangs would point executable ones at this machine's store.
+          for dir in agents HelmChart/AirGap HelmChart/Public packages/{CLI,Probe,Runner}/Install; do
+            install -d "$out/lib/oneuptime/$(dirname "$dir")"
+            cp -r --no-preserve=mode "../../$dir" "$out/lib/oneuptime/$dir"
+          done
+          substituteInPlace $out/lib/oneuptime/App/FeatureSet/Install/Config.ts \
+            --replace-fail '"/usr/src"' "\"$out/lib/oneuptime\""
 
           # Some FeatureSets and Common resolve views, assets and docs against the Docker image's WORKDIR rather than their own location.
           find $out/lib/oneuptime -type f \( -name '*.ts' -o -name '*.ejs' \) \

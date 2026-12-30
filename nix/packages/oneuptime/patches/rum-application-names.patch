@@ -1,0 +1,129 @@
+diff --git a/packages/App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsDashboard.tsx b/packages/App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsDashboard.tsx
+index 3d3fd15..46ef094 100644
+--- a/packages/App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsDashboard.tsx
++++ b/packages/App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsDashboard.tsx
+@@ -7,6 +7,7 @@ import React, {
+ } from "react";
+ import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
+ import Service from "Common/Models/DatabaseModels/Service";
++import { readServicesAndRumApplications } from "../../Utils/RumApplicationsAsServices";
+ import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+ import API from "Common/UI/Utils/API/API";
+ import Pill from "Common/UI/Components/Pill/Pill";
+@@ -36,7 +37,6 @@ import TelemetryServiceUtil, {
+   UNKNOWN_RESOURCE_LABEL,
+   UNKNOWN_SERVICE_NAME,
+ } from "Common/UI/Utils/TelemetryService";
+-import RecordsById from "Common/UI/Utils/RecordsById";
+ import useTranslator from "Common/UI/Utils/UseTranslator";
+ import { Translator } from "Common/UI/Utils/TranslateTemplate";
+ import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+@@ -213,7 +213,7 @@ const ExceptionsDashboard: FunctionComponent = (): ReactElement => {
+ 
+       try {
+         setServices(
+-          await RecordsById.read<Service>({
++          await readServicesAndRumApplications({
+             modelType: Service,
+             ids: namedIds,
+             select: { _id: true, name: true, serviceColor: true },
+diff --git a/packages/App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsViewer.tsx b/packages/App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsViewer.tsx
+index 75d7500..a5f59f3 100644
+--- a/packages/App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsViewer.tsx
++++ b/packages/App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsViewer.tsx
+@@ -32,6 +32,7 @@ import {
+ } from "Common/UI/Components/TelemetryViewer/types";
+ import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
+ import Service from "Common/Models/DatabaseModels/Service";
++import { readRumApplicationsAsServices } from "../../Utils/RumApplicationsAsServices";
+ import Incident from "Common/Models/DatabaseModels/Incident";
+ import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
+ import Monitor from "Common/Models/DatabaseModels/Monitor";
+@@ -898,6 +899,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
+    * by their facets' server-side names and the entity resolver.
+    */
+   const servicesOnPage: TelemetryServicesOnPage = useTelemetryServicesOnPage();
++  const [rumServices, setRumServices] = useState<Array<Service>>([]);
+ 
+   const [searchValue, setSearchValue] = useState<string>(
+     initialUrlState.search,
+@@ -1209,6 +1211,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
+ 
+   useEffect(() => {
+     void servicesOnPage.readServicesOf(serviceIdsOnPage);
++    void readRumApplicationsAsServices(serviceIdsOnPage).then(setRumServices);
+   }, [serviceIdsOnPage]);
+ 
+   /*
+@@ -1245,7 +1248,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
+       }
+     }
+ 
+-    for (const service of serviceNameSearch.services) {
++    for (const service of [...rumServices, ...serviceNameSearch.services]) {
+       const id: string = service.id?.toString().toLowerCase() || "";
+ 
+       if (id && !byId.has(id)) {
+@@ -1258,6 +1261,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
+     serviceIdsOnPage,
+     servicesOnPage.knownServices,
+     serviceNameSearch.services,
++    rumServices,
+   ]);
+ 
+   const serviceById: Record<string, Service> = useMemo(() => {
+diff --git a/packages/App/FeatureSet/Dashboard/src/Utils/RumApplicationsAsServices.ts b/packages/App/FeatureSet/Dashboard/src/Utils/RumApplicationsAsServices.ts
+new file mode 100644
+index 0000000..ae6f8fa
+--- /dev/null
++++ b/packages/App/FeatureSet/Dashboard/src/Utils/RumApplicationsAsServices.ts
+@@ -0,0 +1,49 @@
++import RumApplication from "Common/Models/DatabaseModels/RumApplication";
++import Service from "Common/Models/DatabaseModels/Service";
++import RecordsById from "Common/UI/Utils/RecordsById";
++import Select from "Common/Types/BaseDatabase/Select";
++
++/*
++ * The RUM applications among `ids`, as the services the exceptions views draw.
++ * A failed read leaves them out: their rows keep the fallback label.
++ */
++export const readRumApplicationsAsServices: (
++  ids: Array<string>,
++) => Promise<Array<Service>> = async (
++  ids: Array<string>,
++): Promise<Array<Service>> => {
++  try {
++    const applications: Array<RumApplication> =
++      await RecordsById.read<RumApplication>({
++        modelType: RumApplication,
++        ids: ids.filter(Boolean),
++        select: { _id: true, name: true },
++      });
++
++    return applications.map((application: RumApplication): Service => {
++      const service: Service = new Service();
++      service.id = application.id!;
++      service.name = application.name || "";
++      return service;
++    });
++  } catch {
++    return [];
++  }
++};
++
++// RecordsById.read for services, with the RUM applications among the ids added.
++export const readServicesAndRumApplications: (data: {
++  modelType: { new (): Service };
++  ids: Array<string>;
++  select: Select<Service>;
++}) => Promise<Array<Service>> = async (data: {
++  modelType: { new (): Service };
++  ids: Array<string>;
++  select: Select<Service>;
++}): Promise<Array<Service>> => {
++  const applications: Array<Service> = await readRumApplicationsAsServices(
++    data.ids,
++  );
++
++  return applications.concat(await RecordsById.read<Service>(data));
++};

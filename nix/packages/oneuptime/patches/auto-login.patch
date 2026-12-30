@@ -1,0 +1,111 @@
+diff --git a/packages/App/FeatureSet/Accounts/src/Pages/Login.tsx b/packages/App/FeatureSet/Accounts/src/Pages/Login.tsx
+index 0cb75bc..129f64b 100644
+--- a/packages/App/FeatureSet/Accounts/src/Pages/Login.tsx
++++ b/packages/App/FeatureSet/Accounts/src/Pages/Login.tsx
+@@ -34,6 +34,7 @@ import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
+ import Captcha from "Common/UI/Components/Captcha/LazyCaptcha";
+ import {
+   DASHBOARD_URL,
++  IDENTITY_URL,
+   CAPTCHA_ENABLED,
+   CAPTCHA_SITE_KEY,
+   GoogleSignInClientId,
+@@ -294,6 +295,24 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
+     React.useState<boolean>(false);
+   const [magicLinkError, setMagicLinkError] = React.useState<string>("");
+ 
++  // Signs in without the form where the server has automatic sign-in on.
++  React.useEffect(() => {
++    if (UserUtil.isLoggedIn()) {
++      return;
++    }
++
++    API.post<JSONObject>({
++      url: URL.fromURL(IDENTITY_URL).addRoute("/auto-login"),
++      data: {},
++    })
++      .then((result: HTTPResponse<JSONObject> | HTTPErrorResponse) => {
++        if (!(result instanceof HTTPErrorResponse)) {
++          LoginUtil.login({ user: result.data });
++        }
++      })
++      .catch(() => {});
++  }, []);
++
+   /*
+    * A server that says it takes no sign-in links - turned off by a master
+    * admin. Only when it said so: an answer that could not be read leaves the
+diff --git a/packages/App/FeatureSet/Identity/API/Authentication.ts b/packages/App/FeatureSet/Identity/API/Authentication.ts
+index eef80c6..4ec2bd1 100644
+--- a/packages/App/FeatureSet/Identity/API/Authentication.ts
++++ b/packages/App/FeatureSet/Identity/API/Authentication.ts
+@@ -5928,4 +5928,69 @@ const login: LoginFunction = async (options: {
+   }
+ };
+ 
++/*
++ * The app listens on every interface, so the connection itself has to come from
++ * this machine: a browser here, or the ingress, which only listens on loopback.
++ */
++router.post(
++  "/auto-login",
++  async (
++    req: ExpressRequest,
++    res: ExpressResponse,
++    next: NextFunction,
++  ): Promise<void> => {
++    try {
++      const email: string | undefined =
++        process.env["ONEUPTIME_AUTO_LOGIN_EMAIL"];
++
++      if (
++        !email ||
++        !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(
++          req.socket.remoteAddress || "",
++        )
++      ) {
++        throw new BadDataException("Automatic sign-in is off.");
++      }
++
++      const user: User | null = await UserService.findOneBy({
++        query: { email: new Email(email) },
++        select: {
++          _id: true,
++          name: true,
++          email: true,
++          isMasterAdmin: true,
++          isBlocked: true,
++          profilePictureId: true,
++          timezone: true,
++          clockFormat: true,
++        },
++        props: { isRoot: true },
++      });
++
++      if (!user?.id || user.isBlocked) {
++        throw new BadDataException("The automatic sign-in account is missing.");
++      }
++
++      await AccessTokenService.refreshUserAllPermissions(user.id);
++      await finalizeUserLogin({
++        req,
++        res,
++        user,
++        isGlobalLogin: true,
++        signIn: { method: SignInMethod.Password },
++      });
++
++      // The session is in the cookies alone, so another site cannot read it.
++      return Response.sendEntityResponse(
++        req,
++        res,
++        UserResponse.toResponseUser(user),
++        User,
++      );
++    } catch (err) {
++      return next(err);
++    }
++  },
++);
++
+ export default router;

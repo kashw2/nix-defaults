@@ -72,6 +72,9 @@
         project.sources = [ ./_oneuptime/project.json ];
 
         telemetry-ingestion-key = {
+          # Named here, as the default is only worked out while there is exactly one
+          # project: a consumer adding its own must not leave the key without one.
+          project = "Default";
           createOmit = [ "secretKey" ];
           settings = [
             {
@@ -101,8 +104,10 @@
           NODE_ENV = "production";
 
           ONEUPTIME_SECRET = "oneuptime-secret";
+          ONEUPTIME_SETUP_TOKEN = "oneuptime-local-dev-setup";
           ENCRYPTION_SECRET = "oneuptime-encryption";
           REGISTER_PROBE_KEY = "oneuptime-register-probe";
+          GLOBAL_RUNNER_KEY = "oneuptime-global-runner";
 
           APP_PORT = toString port;
           SERVER_APP_HOSTNAME = listenAddress;
@@ -154,7 +159,12 @@
           enable = true;
           package = self.packages.${pkgs.stdenv.hostPlatform.system}.oneuptime-runner;
           oneuptimeUrl = "${HTTP_PROTOCOL}://${listenAddress}:${APP_PORT}";
-          extraEnvironment.ONEUPTIME_SECRET = ONEUPTIME_SECRET;
+          extraEnvironment = {
+            # The id OneUptime gives the global runner it creates for GLOBAL_RUNNER_KEY.
+            ONEUPTIME_RUNNER_ID = "00000000-0000-0000-0000-000000000002";
+            ONEUPTIME_RUNNER_KEY = GLOBAL_RUNNER_KEY;
+            ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS = "false";
+          };
         };
 
       services.oneuptime-probe."oneuptime:probe-1" =
@@ -319,6 +329,8 @@
                             value = admin.password;
                           };
                         };
+                        # Only a sign-up that holds it may create the first account.
+                        miscDataProps.setupToken = ONEUPTIME_SETUP_TOKEN;
                       }
                     )
                   } | tee "$body" || rejected=1

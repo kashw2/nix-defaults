@@ -13,7 +13,7 @@
 
         nodejs = pkgs.nodejs_26;
 
-        npmDepsHash = "sha256-j8pIsmae7RXH1oMX/48mlpp2Bix7s1R2ztb+neWP/QI=";
+        npmDepsHash = "sha256-K/aOwqISZlroQaSwzFNXGuUYUUyfQqmZ/3Cb8gFfdJo=";
 
         nativeBuildInputs = [ pkgs.makeWrapper ];
 
@@ -30,7 +30,7 @@
               pkgs.fetchNpmDeps {
                 name = "oneuptime-common-npm-deps-${finalAttrs.version}";
                 src = "${finalAttrs.src}/packages/Common";
-                hash = "sha256-APolLZbF0BWeN/bkSMelVOjc4TUEBlwcPcniq5+Ba1Y=";
+                hash = "sha256-/2s0V0M3FrIkxNQJMieJOYcbwjT3BGde8AZNKmQJXlk=";
               }
             }
             npmConfigHook

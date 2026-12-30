@@ -16,7 +16,11 @@ let
         check-merge-conflicts.enable = true;
         check-added-large-files.enable = true;
         end-of-file-fixer.enable = true;
-        trim-trailing-whitespace.enable = true;
+        trim-trailing-whitespace = {
+          enable = true;
+          # An unchanged empty line is a single space in a patch.
+          excludes = [ "\\.patch$" ];
+        };
       };
       # Without this devShell the hooks are never installed into .git/hooks
       devShells.git-hooks = pkgs.mkShell {
