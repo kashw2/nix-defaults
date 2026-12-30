@@ -1,6 +1,12 @@
-_: {
+{ self, ... }:
+{
   perSystem =
-    { pkgs, self', ... }:
+    {
+      config,
+      pkgs,
+      self',
+      ...
+    }:
     {
       devShells.frontend = pkgs.mkShell {
         # Ensure all consumers of this devShell get git-hooks
@@ -8,6 +14,8 @@ _: {
           self'.devShells.git-hooks
           self'.devShells.nodejs
         ];
+
+        env = self.lib.mkOtelEnv pkgs.lib config.process-compose."default".services;
       };
     };
 }

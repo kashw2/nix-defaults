@@ -1,6 +1,12 @@
-_: {
+{ self, ... }:
+{
   perSystem =
-    { pkgs, self', ... }:
+    {
+      config,
+      pkgs,
+      self',
+      ...
+    }:
     {
       devShells.angular = pkgs.mkShell {
         # Ensure all consumers of this devShell get git-hooks
@@ -11,6 +17,8 @@ _: {
         packages = [
           pkgs.prettier
         ];
+
+        env = self.lib.mkOtelEnv pkgs.lib config.process-compose."default".services;
       };
     };
 }
