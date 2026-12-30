@@ -338,7 +338,7 @@
                 if [ "$rejected" -eq 0 ]; then
                   grep -qF '"value":"${admin.email}"' "$body"
                 else
-                  grep -qF 'User with email ${admin.email} already exists.' "$body"
+                  grep -qF 'An account with ${admin.email} already exists.' "$body"
                 fi
               '';
             };
