@@ -114,7 +114,13 @@ self:
                       ++ lib.imap0 (
                         index: record:
                         (pkgs.formats.json { }).generate "oneuptime-${kind}-${
-                          lib.strings.sanitizeDerivationName (toString (record.${entry.identifier} or index))
+                          lib.strings.sanitizeDerivationName (
+                            # A `$ref` has no name to give the file.
+                            if lib.isString (record.${entry.identifier} or null) then
+                              record.${entry.identifier}
+                            else
+                              toString index
+                          )
                         }.json" record
                       ) entry.settings;
                   }

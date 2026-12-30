@@ -86,6 +86,33 @@
             }
           ];
         };
+
+        # The app gives the key named Default the value of the `apiKey` option.
+        api-key = {
+          project = lib.mkDefault "Default";
+          settings = [
+            {
+              name = "Default";
+              description = "Fixed key for local development";
+              expiresAt = "2099-01-01T00:00:00.000Z";
+            }
+          ];
+        };
+
+        api-key-permission = {
+          project = lib.mkDefault "Default";
+          identifier = "apiKeyId";
+          settings = [
+            {
+              apiKeyId."$ref" = {
+                kind = "api-key";
+                name = "Default";
+              };
+              permission = "ProjectOwner";
+              isBlockPermission = false;
+            }
+          ];
+        };
       };
 
       services.oneuptime-app."oneuptime:app" = with config.services.oneuptime-app."oneuptime:app"; {
@@ -344,6 +371,25 @@
             };
             depends_on."oneuptime:app".condition = "process_healthy";
           };
+
+        "oneuptime:api-key-test" = with config.services.oneuptime-app."oneuptime:app"; {
+          inherit namespace;
+          command = pkgs.writeShellApplication {
+            name = "oneuptime-api-key-test";
+            runtimeInputs = [
+              pkgs.curl
+              pkgs.jq
+            ];
+            text = ''
+              curl -fsS -X POST "http://${listenAddress}:${toString port}/api/monitor/get-list" \
+                -H 'Content-Type: application/json' \
+                -H 'apikey: ${apiKey}' \
+                --data '{"query":{},"select":{"_id":true},"limit":1,"skip":0}' \
+                | jq -e '.data | type == "array"'
+            '';
+          };
+          depends_on."oneuptime:provisioning".condition = "process_completed_successfully";
+        };
 
         "oneuptime:provision-test" = with config.services.oneuptime-app."oneuptime:app"; {
           inherit namespace;

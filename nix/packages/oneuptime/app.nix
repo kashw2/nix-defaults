@@ -22,6 +22,8 @@
           ./patches/rum-application-names.patch
           # Takes telemetry with no known key as ONEUPTIME_DEFAULT_INGESTION_KEY, when that is set.
           ./patches/default-ingestion-key.patch
+          # Makes the API key named Default with ONEUPTIME_DEFAULT_API_KEY as its key, when that is set.
+          ./patches/default-api-key.patch
           # Signs a local browser in as ONEUPTIME_AUTO_LOGIN_EMAIL, when that is set.
           ./patches/auto-login.patch
         ];
