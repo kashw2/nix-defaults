@@ -56,6 +56,12 @@ self:
               default = [ ];
               description = "Fields the API refuses on create, held back and written by the update that follows it.";
             };
+
+            writeOnly = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [ ];
+              description = "Fields the API takes but never returns, such as a connection string: never read back, and written again on every run.";
+            };
           };
         }
       )

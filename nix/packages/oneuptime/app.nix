@@ -26,6 +26,11 @@
           ./patches/default-api-key.patch
           # Signs a local browser in as ONEUPTIME_AUTO_LOGIN_EMAIL, when that is set.
           ./patches/auto-login.patch
+          # Adds the loopback allowance to the guard that the next patch turns on.
+          ./patches/loopback-monitors.patch
+          # Lets Data Observability read a database on this machine, when
+          # DATA_OBSERVABILITY_ALLOW_LOOPBACK_DATABASES is set.
+          ./patches/loopback-databases.patch
         ];
 
         # The patches reach into Common, which sits outside sourceRoot: they apply from the

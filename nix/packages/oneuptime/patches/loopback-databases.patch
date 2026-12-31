@@ -1,0 +1,13 @@
+diff --git a/packages/Common/Server/Utils/DataObservability/DatabaseConnectionGuard.ts b/packages/Common/Server/Utils/DataObservability/DatabaseConnectionGuard.ts
+index f1d8948..a28aca5 100644
+--- a/packages/Common/Server/Utils/DataObservability/DatabaseConnectionGuard.ts
++++ b/packages/Common/Server/Utils/DataObservability/DatabaseConnectionGuard.ts
+@@ -342,6 +342,8 @@ export async function assertDatabaseConnectionAllowed(
+   for (const host of hosts) {
+     await DataSourceEgressGuard.assertHostnameAllowed(host, {
+       targetLabel: "Database",
++      allowLoopbackAddresses:
++        process.env["DATA_OBSERVABILITY_ALLOW_LOOPBACK_DATABASES"] === "true",
+     });
+   }
+ }
