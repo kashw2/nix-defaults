@@ -31,6 +31,8 @@
           # Lets Data Observability read a database on this machine, when
           # DATA_OBSERVABILITY_ALLOW_LOOPBACK_DATABASES is set.
           ./patches/loopback-databases.patch
+          # Draws calls from RUM applications on the service map, which only took Services as callers.
+          ./patches/rum-service-map-callers.patch
         ];
 
         # The patches reach into Common, which sits outside sourceRoot: they apply from the

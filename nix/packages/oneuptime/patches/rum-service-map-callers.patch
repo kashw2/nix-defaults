@@ -1,0 +1,96 @@
+diff --git a/packages/App/FeatureSet/Workers/Jobs/TelemetryEntity/ComputeServiceDependencies.ts b/packages/App/FeatureSet/Workers/Jobs/TelemetryEntity/ComputeServiceDependencies.ts
+index 1a1895c..a01416b 100644
+--- a/packages/App/FeatureSet/Workers/Jobs/TelemetryEntity/ComputeServiceDependencies.ts
++++ b/packages/App/FeatureSet/Workers/Jobs/TelemetryEntity/ComputeServiceDependencies.ts
+@@ -9,6 +9,7 @@ import SpanService from "Common/Server/Services/SpanService";
+ import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
+ import MetricService from "Common/Server/Services/MetricService";
+ import ServiceService from "Common/Server/Services/ServiceService";
++import RumApplicationService from "Common/Server/Services/RumApplicationService";
+ import InventoryItemService from "Common/Server/Services/InventoryItemService";
+ import InventoryItemRelationshipService from "Common/Server/Services/InventoryItemRelationshipService";
+ import DatabaseServerService from "Common/Server/Services/DatabaseServerService";
+@@ -20,6 +21,7 @@ import MessageQueueService, {
+ } from "Common/Server/Services/MessageQueueService";
+ import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+ import Service from "Common/Models/DatabaseModels/Service";
++import RumApplication from "Common/Models/DatabaseModels/RumApplication";
+ import InventoryItem from "Common/Models/DatabaseModels/InventoryItem";
+ import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
+ import DatabaseServerEndpoint from "Common/Models/DatabaseModels/DatabaseServerEndpoint";
+@@ -1092,6 +1094,44 @@ export async function computeDependenciesForProject(args: {
+     }
+   }
+ 
++  /*
++   * A caller with no Service row can be a RUM application. Its telemetry
++   * also registers a service entity under the same service.name, which is
++   * its appIdentifier, so the edge starts from that node.
++   */
++  const rumApplicationIds: Array<string> = Array.from(
++    new Set<string>(
++      traceRows.map((row: TraceLinkedDependencyRow): string => {
++        return row.callerServiceId;
++      }),
++    ),
++  ).filter((id: string): boolean => {
++    return isUuid(id) && !serviceKeyById.has(id);
++  });
++
++  const rumApplications: Array<RumApplication> =
++    rumApplicationIds.length > 0
++      ? await RumApplicationService.findBy({
++          query: {
++            projectId: new ObjectID(args.projectId),
++            _id: new Includes(rumApplicationIds),
++          },
++          select: { _id: true, appIdentifier: true },
++          skip: 0,
++          limit: LIMIT_MAX,
++          props: { isRoot: true },
++        })
++      : [];
++
++  for (const application of rumApplications) {
++    if (application._id && application.appIdentifier) {
++      serviceKeyById.set(
++        application._id.toString(),
++        keyForServiceName(application.appIdentifier),
++      );
++    }
++  }
++
+   const dependencyEntities: Map<string, ExtractedEntity> = new Map<
+     string,
+     ExtractedEntity
+diff --git a/packages/Common/Server/Utils/Telemetry/ServiceDependencyDiscovery.ts b/packages/Common/Server/Utils/Telemetry/ServiceDependencyDiscovery.ts
+index 70a8201..647783f 100644
+--- a/packages/Common/Server/Utils/Telemetry/ServiceDependencyDiscovery.ts
++++ b/packages/Common/Server/Utils/Telemetry/ServiceDependencyDiscovery.ts
+@@ -381,6 +381,17 @@ function projectAndServiceFilter(window: DependencyQueryWindow): string {
+         AND ${primaryEntityTypeIsSql(ServiceType.OpenTelemetry)}`;
+ }
+ 
++/*
++ * The rows a trace-linked call can come from: a Service's, and a RUM
++ * application's. A browser app reports as the latter (RealUserMonitor), so
++ * a Service-only filter leaves every frontend off the map.
++ */
++function projectAndCallerFilter(window: DependencyQueryWindow): string {
++  return `projectId = '${escapeSql(window.projectId)}'
++        AND (${primaryEntityTypeIsSql(ServiceType.OpenTelemetry)}
++          OR ${primaryEntityTypeIsSql(ServiceType.RealUserMonitor)})`;
++}
++
+ /**
+  * Source 1: SERVER / CONSUMER spans whose parent span belongs to another
+  * service. The entry spans are the small side (every other span kind —
+@@ -417,7 +428,7 @@ export function buildTraceLinkedDependencySql(
+     (
+       SELECT traceId, spanId, primaryEntityId
+       FROM ${SPAN_TABLE}
+-      WHERE ${projectAndServiceFilter(window)}
++      WHERE ${projectAndCallerFilter(window)}
+         AND startTime >= ${window.startSql} - INTERVAL ${PARENT_LOOKBACK_MINUTES} MINUTE
+         AND startTime < ${window.endSql}
+         AND retentionDate >= now()
