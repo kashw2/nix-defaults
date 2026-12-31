@@ -1,0 +1,70 @@
+diff --git a/packages/Common/Server/Utils/DataSource/EgressGuard.ts b/packages/Common/Server/Utils/DataSource/EgressGuard.ts
+index 04f9370..de3614f 100644
+--- a/packages/Common/Server/Utils/DataSource/EgressGuard.ts
++++ b/packages/Common/Server/Utils/DataSource/EgressGuard.ts
+@@ -93,6 +93,8 @@ export interface EgressGuardOptions {
+    * switch says so (probe private-network monitors).
+    */
+   blockPrivateAddresses?: boolean | undefined;
++  // Permits loopback only: every other always-blocked range stays refused.
++  allowLoopbackAddresses?: boolean | undefined;
+   // Test seam for DNS. Undefined ⇒ dns.promises.lookup with a timeout.
+   resolveFunction?: EgressResolveFunction | undefined;
+   /*
+@@ -875,13 +877,23 @@ export default class DataSourceEgressGuard {
+     }
+ 
+     const family: number = net.isIP(address);
++    let verdict: AddressVerdict = {
++      blocked: true,
++      reason: "not a valid IP address",
++    };
+     if (family === 4) {
+-      return this.checkIpv4(address, blockPrivateAddresses);
++      verdict = this.checkIpv4(address, blockPrivateAddresses);
+     }
+     if (family === 6) {
+-      return this.checkIpv6(address, blockPrivateAddresses);
++      verdict = this.checkIpv6(address, blockPrivateAddresses);
++    }
++    if (
++      options?.allowLoopbackAddresses &&
++      verdict.reason === "loopback address"
++    ) {
++      return { blocked: false };
+     }
+-    return { blocked: true, reason: "not a valid IP address" };
++    return verdict;
+   }
+ 
+   private static async lookupOnce(
+diff --git a/packages/Probe/Utils/Monitors/HttpMonitorRequest.ts b/packages/Probe/Utils/Monitors/HttpMonitorRequest.ts
+index ed1fe85..d1c3618 100644
+--- a/packages/Probe/Utils/Monitors/HttpMonitorRequest.ts
++++ b/packages/Probe/Utils/Monitors/HttpMonitorRequest.ts
+@@ -386,13 +386,18 @@ export default class HttpMonitorRequest {
+     try {
+       validated = await DataSourceEgressGuard.assertUrlAllowed(
+         urlString,
+-        MonitorEgressGuardOptions.forPolicy(
+-          {
+-            allowPrivateNetworkAddresses: PROBE_ALLOW_PRIVATE_NETWORK_MONITORS,
+-            privateNetworkHint: PROBE_PRIVATE_NETWORK_HINT,
+-          },
+-          options.targetLabel,
+-        ),
++        {
++          ...MonitorEgressGuardOptions.forPolicy(
++            {
++              allowPrivateNetworkAddresses:
++                PROBE_ALLOW_PRIVATE_NETWORK_MONITORS,
++              privateNetworkHint: PROBE_PRIVATE_NETWORK_HINT,
++            },
++            options.targetLabel,
++          ),
++          allowLoopbackAddresses:
++            process.env["PROBE_ALLOW_LOOPBACK_MONITORS"] === "true",
++        },
+       );
+     } finally {
+       if (shouldTimeDnsLookup) {
