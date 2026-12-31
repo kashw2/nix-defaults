@@ -58,11 +58,23 @@
         settings.processes."storage:seaweedfs-provision" = lib.mkIf (config.seaweedfs.buckets != [ ]) {
           command = pkgs.writeShellApplication {
             name = "seaweedfs-provision";
-            runtimeInputs = [ config.services.seaweedfs."storage:seaweedfs".package ];
+            runtimeInputs = [
+              config.services.seaweedfs."storage:seaweedfs".package
+              pkgs.gawk
+              pkgs.gnugrep
+            ];
+            excludeShellChecks = [ "SC2043" ];
+            # The buckets outlive the stack, and creating one that exists is an
+            # error, so a restart only creates the missing ones.
             text = ''
-              weed shell -master=127.0.0.1:9333 <<'EOF'
-              ${lib.concatMapStringsSep "\n" (b: "s3.bucket.create -name ${b}") config.seaweedfs.buckets}
-              EOF
+              existing=$(weed shell -master=127.0.0.1:9333 <<< 's3.bucket.list' | awk '{ print $1 }')
+              for bucket in ${lib.escapeShellArgs config.seaweedfs.buckets}; do
+                if grep -qxF -- "$bucket" <<< "$existing"; then
+                  echo "bucket $bucket already exists"
+                else
+                  weed shell -master=127.0.0.1:9333 <<< "s3.bucket.create -name $bucket"
+                fi
+              done
             '';
           };
           depends_on."storage:seaweedfs".condition = "process_healthy";
