@@ -48,6 +48,12 @@
       description = "Take telemetry sent without a known ingestion key, and sign browsers on this machine in as the admin. For local development only.";
     };
 
+    allowLoopbackDatabases = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Let Data Observability connect to databases on this machine's loopback addresses, which the app otherwise always refuses. For local development only.";
+    };
+
     extraEnvironment = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
@@ -76,6 +82,9 @@
       // lib.optionalAttrs config.disableAuth {
         ONEUPTIME_DEFAULT_INGESTION_KEY = config.telemetryIngestionKey;
         ONEUPTIME_AUTO_LOGIN_EMAIL = config.admin.email;
+      }
+      // lib.optionalAttrs config.allowLoopbackDatabases {
+        DATA_OBSERVABILITY_ALLOW_LOOPBACK_DATABASES = "true";
       }
       // config.extraEnvironment;
 
