@@ -20,12 +20,26 @@
 
         nativeBuildInputs = [ pkgs.makeWrapper ];
 
+        patches = [
+          # Lets HTTP monitors reach loopback, when PROBE_ALLOW_LOOPBACK_MONITORS is "true".
+          ./patches/loopback-monitors.patch
+        ];
+
+        # The patch reaches into Common, which sits outside sourceRoot: it applies from the
+        # repository's root, and unpackPhase only makes sourceRoot writable.
+        prePatch = ''
+          cd ../..
+          chmod -R u+w .
+        '';
+
+        postPatch = ''
+          cd packages/Probe
+        '';
+
         # Probe depends on Common as `file:../Common`, so npm symlinks it rather
         # than installing it, and Common still needs the optional dependencies
         # Probe omits.
         preBuild = ''
-          chmod -R u+w ../Common
-
           (
             export npmRoot=../Common
             export npmDeps=${
