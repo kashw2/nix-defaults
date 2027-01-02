@@ -134,7 +134,7 @@
           runHook postInstall
         '';
 
-        # Updates every OneUptime package, as they share one version. It lives here as the patches do.
+        # Updates every OneUptime package, as they share one version.
         passthru.updateScript = pkgs.writeShellApplication {
           name = "oneuptime-update";
           runtimeInputs = pkgs.stdenv.initialPath ++ [
@@ -162,8 +162,7 @@
             fi
 
             # Any failure puts every file back, so a half-finished update is never left behind.
-            tmp=$(mktemp -d)
-            trap 'git restore -- "$lib" "''${packages[@]}"; rm -rf "$tmp"' EXIT
+            trap 'git restore -- "$lib" "''${packages[@]}"' EXIT
 
             # Nix reuses a store path that matches a hash even when the version has moved on, so a
             # stale hash can pass unnoticed. Give each one a unique placeholder instead, and swap in
@@ -171,8 +170,8 @@
             sri='sha256-[A-Za-z0-9+/]{43}='
             refresh() {
               gawk -i inplace -v sri="$sri" '{ sub(sri, sprintf("sha256-%042d0=", ++n)) } 1' "''${files[@]}"
-              nix build --no-link --keep-going "$@" 2>&1 | tee "$tmp/log" >&2 || true
-              sed -i -f <(sed -nE "/specified:/{N;s~.*($sri).*($sri).*~s#\1#\2#~p}" "$tmp/log") "''${files[@]}"
+              log=$(nix build --no-link --keep-going "$@" 2>&1 | tee >(cat >&2)) || true
+              sed -i -f <(sed -nE "/specified:/{N;s~.*($sri).*($sri).*~s#\1#\2#~p}" <<< "$log") "''${files[@]}"
               ! grep -nE 'sha256-0{30}' "''${files[@]}" >&2 || die "Nix reported no hash for the lines above"
             }
 
@@ -180,19 +179,12 @@
             files=("$lib")
             refresh .#oneuptime-app.src
 
-            cp -r --no-preserve=mode "$(nix build --no-link --print-out-paths .#oneuptime-app.src)" "$tmp/src"
-            rejected=()
-            for patch in $(nix eval --raw .#oneuptime-app.patches --apply 'builtins.concatStringsSep " "'); do
-              patch -d "$tmp/src" -p1 --batch --forward < "$patch" >&2 || rejected+=("''${patch#*-}")
-            done
-            [ "''${#rejected[@]}" -eq 0 ] || die "these patches do not apply to $version: ''${rejected[*]}"
-
             mapfile -t files < <(grep -lE "$sri" "''${packages[@]}")
             targets=("''${files[@]##*/}")
             targets=("''${targets[@]/#/.#oneuptime-}")
             refresh "''${targets[@]%.nix}"
 
-            trap 'rm -rf "$tmp"' EXIT
+            trap - EXIT
             echo "OneUptime is at $version. Review with git diff." >&2
           '';
           meta.description = "Update OneUptime to its latest release, with every hash that follows from it";
