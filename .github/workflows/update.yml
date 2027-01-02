@@ -1,0 +1,30 @@
+name: Update
+on:
+  schedule:
+    - cron: 0 6 * * 1 # Weekly
+  workflow_dispatch:
+jobs:
+  oneuptime:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # Checks do not run on pull requests opened with the built-in token
+      - uses: actions/create-github-app-token@v3.4.0
+        id: app-token
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+      - uses: cachix/install-nix-action@v32
+      - run: nix run .#oneuptime-app.updateScript
+      - uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          branch: update/oneuptime
+          delete-branch: true
+          commit-message: "build(package): update oneuptime"
+          title: "build(package): update oneuptime"
+          body: Automated update via `passthru.updateScript`.
