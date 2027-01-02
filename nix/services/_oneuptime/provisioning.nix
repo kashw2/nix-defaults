@@ -1,4 +1,3 @@
-self:
 {
   config,
   pkgs,
@@ -21,7 +20,7 @@ self:
             settings = lib.mkOption {
               type = lib.types.listOf (lib.types.attrsOf (pkgs.formats.json { }).type);
               default = [ ];
-              description = "Records written inline, one attrset each, written out and appended to `sources`.";
+              description = "Records written inline, one attrset each, added to those from `sources`.";
             };
 
             project = lib.mkOption {
@@ -92,69 +91,46 @@ self:
     };
   };
 
-  config.settings.processes = lib.mkIf (config.oneuptime.provisioning != { }) {
-    "oneuptime:provisioning" =
-      with config.services.oneuptime-app."oneuptime:app";
-      with extraEnvironment;
-      {
-        inherit namespace;
+  config.settings.processes."oneuptime:provisioning" =
+    lib.mkIf (config.oneuptime.provisioning != { })
+      (
+        with config.services.oneuptime-app."oneuptime:app";
+        {
+          inherit namespace;
 
-        command = lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.oneuptime-provisioner;
+          command = "${pkgs.python3Minimal}/bin/python3 -I ${./provisioner.py}";
 
-        environment = {
-          ONEUPTIME_URL = "${HTTP_PROTOCOL}://${listenAddress}:${APP_PORT}";
-          ONEUPTIME_ADMIN_EMAIL = admin.email;
-          ONEUPTIME_ADMIN_PASSWORD = admin.password;
+          environment = {
+            ONEUPTIME_URL = "http://${listenAddress}:${toString port}";
+            ONEUPTIME_ADMIN_EMAIL = admin.email;
+            ONEUPTIME_ADMIN_PASSWORD = admin.password;
+            ONEUPTIME_PROVISIONING_MANIFEST = "${(pkgs.formats.json { }).generate "oneuptime-provisioning.json"
+              (
+                lib.mapAttrs (_: entry: {
+                  inherit (entry)
+                    project
+                    identifier
+                    createOmit
+                    writeOnly
+                    ;
+                  records = map lib.importJSON entry.sources ++ entry.settings;
+                }) config.oneuptime.provisioning
+              )
+            }";
+          };
 
-          ONEUPTIME_PROVISIONING_MANIFEST = "${pkgs.writeText "oneuptime-provisioning.json" (
-            builtins.toJSON (
-              lib.mapAttrsToList (
-                kind: entry:
-                builtins.removeAttrs (
-                  entry
-                  // {
-                    inherit kind;
+          # A new monitor gets the probes that have registered by then.
+          depends_on =
+            lib.genAttrs
+              (
+                [ "oneuptime:app" ]
+                ++ lib.attrNames (lib.filterAttrs (_: probe: probe.enable) config.services.oneuptime-probe)
+              )
+              (_: {
+                condition = "process_healthy";
+              });
 
-                    sources =
-                      entry.sources
-                      ++ lib.imap0 (
-                        index: record:
-                        (pkgs.formats.json { }).generate "oneuptime-${kind}-${
-                          lib.strings.sanitizeDerivationName (
-                            # A `$ref` has no name to give the file.
-                            if lib.isString (record.${entry.identifier} or null) then
-                              record.${entry.identifier}
-                            else
-                              toString index
-                          )
-                        }.json" record
-                      ) entry.settings;
-                  }
-                ) [ "settings" ]
-              ) config.oneuptime.provisioning
-            )
-          )}";
-        };
-
-        # A new monitor gets the probes that have registered by then.
-        depends_on =
-          lib.genAttrs
-            (
-              [ "oneuptime:app" ]
-              ++ lib.attrNames (lib.filterAttrs (_: probe: probe.enable) config.services.oneuptime-probe)
-            )
-            (_: {
-              condition = "process_healthy";
-            });
-        availability.restart = "exit_on_failure";
-      };
-
-    "oneuptime:provisioning-test" = with config.settings.processes."oneuptime:provisioning"; {
-      inherit namespace environment;
-
-      command = "${command} --check";
-
-      depends_on."oneuptime:provisioning".condition = "process_completed_successfully";
-    };
-  };
+          availability.restart = "exit_on_failure";
+        }
+      );
 }
