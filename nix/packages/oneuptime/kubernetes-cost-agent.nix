@@ -1,41 +1,35 @@
 { config, ... }:
 {
   perSystem =
-    { pkgs, ... }:
+    { pkgs, self', ... }:
+    let
+      upstream = config.flake.lib.oneuptime pkgs;
+    in
     {
-      packages.oneuptime-kubernetes-cost-agent = pkgs.buildNpmPackage (finalAttrs: {
+      packages.oneuptime-kubernetes-cost-agent = pkgs.stdenvNoCC.mkDerivation {
         pname = "oneuptime-kubernetes-cost-agent";
-        inherit (config.flake.lib.oneuptime pkgs) version src;
+        inherit (upstream) version;
 
         __structuredAttrs = true;
 
-        sourceRoot = "${finalAttrs.src.name}/agents/KubernetesCostAgent";
-
-        nodejs = pkgs.nodejs_26;
-
-        npmDepsHash = "sha256-k9zOPvl6+s9WAakvzaAVsfL1mM5B0NRZmGGCXRe/eak=";
-
-        npmBuildScript = "compile";
-
         nativeBuildInputs = [ pkgs.makeWrapper ];
+
+        dontUnpack = true;
 
         installPhase = ''
           runHook preInstall
 
-          install -d $out/lib/oneuptime-kubernetes-cost-agent
-          cp -a build/dist $out/lib/oneuptime-kubernetes-cost-agent/
-
-          makeWrapper ${pkgs.lib.getExe pkgs.nodejs_26} $out/bin/oneuptime-kubernetes-cost-agent \
-            --add-flags $out/lib/oneuptime-kubernetes-cost-agent/dist/Index.js
+          makeWrapper ${self'.packages.oneuptime-rust}/bin/oneuptime-agent $out/bin/oneuptime-kubernetes-cost-agent \
+            --add-flags --collector=k8s-cost
 
           runHook postInstall
         '';
 
-        meta = (config.flake.lib.oneuptime pkgs).meta // {
+        meta = upstream.meta // {
           description = "Agent that reports Kubernetes workload cost allocations to OneUptime";
           mainProgram = "oneuptime-kubernetes-cost-agent";
           platforms = pkgs.lib.platforms.linux;
         };
-      });
+      };
     };
 }

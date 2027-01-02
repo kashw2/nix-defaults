@@ -1,96 +1,58 @@
-diff --git a/packages/App/FeatureSet/Workers/Jobs/TelemetryEntity/ComputeServiceDependencies.ts b/packages/App/FeatureSet/Workers/Jobs/TelemetryEntity/ComputeServiceDependencies.ts
-index 1a1895c..a01416b 100644
---- a/packages/App/FeatureSet/Workers/Jobs/TelemetryEntity/ComputeServiceDependencies.ts
-+++ b/packages/App/FeatureSet/Workers/Jobs/TelemetryEntity/ComputeServiceDependencies.ts
-@@ -9,6 +9,7 @@ import SpanService from "Common/Server/Services/SpanService";
- import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
- import MetricService from "Common/Server/Services/MetricService";
- import ServiceService from "Common/Server/Services/ServiceService";
-+import RumApplicationService from "Common/Server/Services/RumApplicationService";
- import InventoryItemService from "Common/Server/Services/InventoryItemService";
- import InventoryItemRelationshipService from "Common/Server/Services/InventoryItemRelationshipService";
- import DatabaseServerService from "Common/Server/Services/DatabaseServerService";
-@@ -20,6 +21,7 @@ import MessageQueueService, {
- } from "Common/Server/Services/MessageQueueService";
- import QueryHelper from "Common/Server/Types/Database/QueryHelper";
- import Service from "Common/Models/DatabaseModels/Service";
-+import RumApplication from "Common/Models/DatabaseModels/RumApplication";
- import InventoryItem from "Common/Models/DatabaseModels/InventoryItem";
- import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
- import DatabaseServerEndpoint from "Common/Models/DatabaseModels/DatabaseServerEndpoint";
-@@ -1092,6 +1094,44 @@ export async function computeDependenciesForProject(args: {
-     }
-   }
- 
-+  /*
-+   * A caller with no Service row can be a RUM application. Its telemetry
-+   * also registers a service entity under the same service.name, which is
-+   * its appIdentifier, so the edge starts from that node.
-+   */
-+  const rumApplicationIds: Array<string> = Array.from(
-+    new Set<string>(
-+      traceRows.map((row: TraceLinkedDependencyRow): string => {
-+        return row.callerServiceId;
-+      }),
-+    ),
-+  ).filter((id: string): boolean => {
-+    return isUuid(id) && !serviceKeyById.has(id);
-+  });
-+
-+  const rumApplications: Array<RumApplication> =
-+    rumApplicationIds.length > 0
-+      ? await RumApplicationService.findBy({
-+          query: {
-+            projectId: new ObjectID(args.projectId),
-+            _id: new Includes(rumApplicationIds),
-+          },
-+          select: { _id: true, appIdentifier: true },
-+          skip: 0,
-+          limit: LIMIT_MAX,
-+          props: { isRoot: true },
-+        })
-+      : [];
-+
-+  for (const application of rumApplications) {
-+    if (application._id && application.appIdentifier) {
-+      serviceKeyById.set(
-+        application._id.toString(),
-+        keyForServiceName(application.appIdentifier),
-+      );
-+    }
-+  }
-+
-   const dependencyEntities: Map<string, ExtractedEntity> = new Map<
-     string,
-     ExtractedEntity
-diff --git a/packages/Common/Server/Utils/Telemetry/ServiceDependencyDiscovery.ts b/packages/Common/Server/Utils/Telemetry/ServiceDependencyDiscovery.ts
-index 70a8201..647783f 100644
---- a/packages/Common/Server/Utils/Telemetry/ServiceDependencyDiscovery.ts
-+++ b/packages/Common/Server/Utils/Telemetry/ServiceDependencyDiscovery.ts
-@@ -381,6 +381,17 @@ function projectAndServiceFilter(window: DependencyQueryWindow): string {
-         AND ${primaryEntityTypeIsSql(ServiceType.OpenTelemetry)}`;
+diff --git a/rust/crates/ou-telemetry-jobs/src/service_dependencies.rs b/rust/crates/ou-telemetry-jobs/src/service_dependencies.rs
+index 0bf9415..09ab498 100644
+--- a/rust/crates/ou-telemetry-jobs/src/service_dependencies.rs
++++ b/rust/crates/ou-telemetry-jobs/src/service_dependencies.rs
+@@ -125,6 +125,15 @@ fn project_and_service_filter(window: &DependencyWindow) -> String {
+     )
  }
  
-+/*
-+ * The rows a trace-linked call can come from: a Service's, and a RUM
-+ * application's. A browser app reports as the latter (RealUserMonitor), so
-+ * a Service-only filter leaves every frontend off the map.
-+ */
-+function projectAndCallerFilter(window: DependencyQueryWindow): string {
-+  return `projectId = '${escapeSql(window.projectId)}'
-+        AND (${primaryEntityTypeIsSql(ServiceType.OpenTelemetry)}
-+          OR ${primaryEntityTypeIsSql(ServiceType.RealUserMonitor)})`;
++/// The spans a trace-linked call can come from: a service's, and a RUM application's. A browser
++/// app reports as the latter, so a service-only filter leaves every frontend off the map.
++fn project_and_caller_filter(window: &DependencyWindow) -> String {
++    format!(
++        "projectId = '{}' AND assumeNotNull(primaryEntityType) IN ('OpenTelemetry', 'RealUserMonitor')",
++        escape_sql(&window.project_id)
++    )
 +}
 +
- /**
-  * Source 1: SERVER / CONSUMER spans whose parent span belongs to another
-  * service. The entry spans are the small side (every other span kind —
-@@ -417,7 +428,7 @@ export function buildTraceLinkedDependencySql(
-     (
-       SELECT traceId, spanId, primaryEntityId
-       FROM ${SPAN_TABLE}
--      WHERE ${projectAndServiceFilter(window)}
-+      WHERE ${projectAndCallerFilter(window)}
-         AND startTime >= ${window.startSql} - INTERVAL ${PARENT_LOOKBACK_MINUTES} MINUTE
-         AND startTime < ${window.endSql}
-         AND retentionDate >= now()
+ /// `buildTraceLinkedDependencySql`: SERVER / CONSUMER spans whose parent span is another
+ /// service's, the parent side reduced to exactly the spans those entries point at. The
+ /// metrics describe the callee: how the call was answered.
+@@ -154,7 +163,7 @@ pub fn trace_linked_sql(window: &DependencyWindow) -> String {
+          FROM ( \
+              SELECT traceId, spanId, primaryEntityId \
+              FROM SpanItemV3 \
+-             WHERE {filter} \
++             WHERE {caller_filter} \
+                AND startTime >= {start} - INTERVAL {PARENT_LOOKBACK_MINUTES} MINUTE \
+                AND startTime < {end} \
+                AND retentionDate >= now() \
+@@ -165,6 +174,7 @@ pub fn trace_linked_sql(window: &DependencyWindow) -> String {
+          WHERE caller.primaryEntityId != callee.primaryEntityId \
+          GROUP BY callerServiceId, calleeServiceId \
+          LIMIT {rows} {settings}",
++        caller_filter = project_and_caller_filter(window),
+         start = window.start_sql,
+         end = window.end_sql,
+         rows = window.max_rows,
+@@ -1067,7 +1077,9 @@ async fn service_entity_keys(
+     Ok(key_by_name)
+ }
+ 
+-/// The names of the project's services `ids` names (`ServiceService.findBy`, by name).
++/// The names of the project's services `ids` names (`ServiceService.findBy`, by name). A RUM
++/// application's is its `appIdentifier`: the `service.name` its telemetry also registers a
++/// service entity under.
+ async fn service_names(
+     pool: &PgPool,
+     project_id: Uuid,
+@@ -1078,6 +1090,9 @@ async fn service_names(
+     }
+     let rows = sqlx::query(
+         r#"SELECT _id, name FROM "Service"
++           WHERE "projectId" = $1 AND _id = ANY($2) AND "deletedAt" IS NULL
++           UNION ALL
++           SELECT _id, "appIdentifier" FROM "RumApplication"
+            WHERE "projectId" = $1 AND _id = ANY($2) AND "deletedAt" IS NULL"#,
+     )
+     .bind(project_id)

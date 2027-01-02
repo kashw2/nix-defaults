@@ -30,7 +30,7 @@
           enable = true;
           # ClickHouse 26.5 from nixos-26.05 aborts on startup on Intel CPUs with AMX, which some of
           # the GitHub runners have: https://github.com/ClickHouse/ClickHouse/issues/108811
-          # TODO: drop, along with the nixpkgs-unstable input, once our nixpkgs has 26.7 or later.
+          # TODO: drop once our nixpkgs has 26.7 or later.
           package = lib.mkIf pkgs.stdenv.hostPlatform.isLinux (
             lib.mkDefault
               inputs.nixpkgs-unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system}.clickhouse-lts

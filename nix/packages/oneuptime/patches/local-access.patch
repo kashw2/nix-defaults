@@ -35,439 +35,611 @@ index 0cb75bc..129f64b 100644
    /*
     * A server that says it takes no sign-in links - turned off by a master
     * admin. Only when it said so: an answer that could not be read leaves the
-diff --git a/packages/App/FeatureSet/Identity/API/Authentication.ts b/packages/App/FeatureSet/Identity/API/Authentication.ts
-index eef80c6..a4e23db 100644
---- a/packages/App/FeatureSet/Identity/API/Authentication.ts
-+++ b/packages/App/FeatureSet/Identity/API/Authentication.ts
-@@ -173,6 +173,7 @@ import Express, {
-   headerValueToString,
- } from "Common/Server/Utils/Express";
- import CaptchaUtil from "Common/Server/Utils/Captcha";
-+import LocalAccess from "Common/Server/Utils/LocalAccess";
- import logger, {
-   getLogAttributesFromRequest,
-   type RequestLike,
-@@ -5928,4 +5929,61 @@ const login: LoginFunction = async (options: {
-   }
- };
- 
-+// Signs a browser on this machine in as ONEUPTIME_AUTO_LOGIN_EMAIL, when that is set.
-+router.post(
-+  "/auto-login",
-+  async (
-+    req: ExpressRequest,
-+    res: ExpressResponse,
-+    next: NextFunction,
-+  ): Promise<void> => {
-+    try {
-+      const email: string | undefined =
-+        process.env["ONEUPTIME_AUTO_LOGIN_EMAIL"];
-+
-+      if (!email || !LocalAccess.isLocal(req)) {
-+        throw new BadDataException("Automatic sign-in is off.");
-+      }
-+
-+      const user: User | null = await UserService.findOneBy({
-+        query: { email: new Email(email) },
-+        select: {
-+          _id: true,
-+          name: true,
-+          email: true,
-+          isMasterAdmin: true,
-+          isBlocked: true,
-+          profilePictureId: true,
-+          timezone: true,
-+          clockFormat: true,
-+        },
-+        props: { isRoot: true },
-+      });
-+
-+      if (!user?.id || user.isBlocked) {
-+        throw new BadDataException("The automatic sign-in account is missing.");
-+      }
-+
-+      await AccessTokenService.refreshUserAllPermissions(user.id);
-+      await finalizeUserLogin({
-+        req,
-+        res,
-+        user,
-+        isGlobalLogin: true,
-+        signIn: { method: SignInMethod.Password },
-+      });
-+
-+      // The session is in the cookies alone, so another site cannot read it.
-+      return Response.sendEntityResponse(
-+        req,
-+        res,
-+        UserResponse.toResponseUser(user),
-+        User,
-+      );
-+    } catch (err) {
-+      return next(err);
-+    }
-+  },
-+);
-+
- export default router;
-diff --git a/packages/App/FeatureSet/MCP/OAuth/RequestGate.ts b/packages/App/FeatureSet/MCP/OAuth/RequestGate.ts
-index 9e8879a..7eab704 100644
---- a/packages/App/FeatureSet/MCP/OAuth/RequestGate.ts
-+++ b/packages/App/FeatureSet/MCP/OAuth/RequestGate.ts
-@@ -49,6 +49,7 @@ import McpCredentialUtil, {
- import { McpToolInfo } from "../Types/McpTypes";
- import OneUptimeOperation from "../Types/OneUptimeOperation";
- import { ExpressRequest } from "Common/Server/Utils/Express";
-+import LocalAccess from "Common/Server/Utils/LocalAccess";
- import McpOAuthConfig from "Common/Server/Utils/Mcp/McpOAuthConfig";
- import McpOAuthSecret from "Common/Server/Utils/Mcp/McpOAuthSecret";
- 
-@@ -133,6 +134,13 @@ export default class RequestGate {
-     const authorization: unknown = req.headers[AUTHORIZATION_HEADER];
- 
-     if (typeof authorization !== "string" || !authorization) {
-+      const defaultKey: string | undefined =
-+        process.env["ONEUPTIME_DEFAULT_API_KEY"];
-+
-+      if (defaultKey && LocalAccess.isAllowed(req)) {
-+        return { credential: McpCredentialUtil.fromApiKey(defaultKey) };
-+      }
-+
-       return { credential: McpCredentialUtil.none() };
+diff --git a/rust/crates/ou-app/src/features/mod.rs b/rust/crates/ou-app/src/features/mod.rs
+index ed7fe12..b30bcdf 100644
+--- a/rust/crates/ou-app/src/features/mod.rs
++++ b/rust/crates/ou-app/src/features/mod.rs
+@@ -901,6 +901,14 @@ impl Routes {
+         self.mqtt_broker.subscribe()
      }
  
-diff --git a/packages/App/FeatureSet/Telemetry/GrpcServer.ts b/packages/App/FeatureSet/Telemetry/GrpcServer.ts
-index 598f730..bfa04ee 100644
---- a/packages/App/FeatureSet/Telemetry/GrpcServer.ts
-+++ b/packages/App/FeatureSet/Telemetry/GrpcServer.ts
-@@ -353,6 +353,10 @@ export async function authenticateGrpcRequestWithPolicy(
-     oneuptimeToken = ingestionKeyValues[0]?.toString();
-   }
- 
-+  if (!oneuptimeToken) {
-+    oneuptimeToken = process.env["ONEUPTIME_DEFAULT_INGESTION_KEY"];
-+  }
-+
-   if (!oneuptimeToken) {
-     /*
-      * At debug, and counted, as the HTTP ingest middleware does (#10703):
-@@ -393,7 +397,7 @@ export async function authenticateGrpcRequestWithPolicy(
-    * resolves fine, and the refusal below is what turns it away.
-    */
-   const policy: TelemetryIngestionKeyPolicy | null =
--    await TelemetryIngestionKeyService.getPolicyFromSecretKey(oneuptimeToken);
-+    await TelemetryIngestionKeyService.getPolicyFromSecretKeyOrDefault(oneuptimeToken);
- 
-   if (!policy) {
-     /*
-diff --git a/packages/Common/Server/Middleware/MasterAdminAuthorization.ts b/packages/Common/Server/Middleware/MasterAdminAuthorization.ts
-index a72d4e8..225ad7d 100644
---- a/packages/Common/Server/Middleware/MasterAdminAuthorization.ts
-+++ b/packages/Common/Server/Middleware/MasterAdminAuthorization.ts
-@@ -1,5 +1,6 @@
- import UserMiddleware, { RequestSession } from "./UserAuthorization";
- import ProjectMiddleware from "./ProjectAuthorization";
-+import LocalAccess from "../Utils/LocalAccess";
- import Response from "../Utils/Response";
- import {
-   ExpressRequest,
-@@ -80,6 +81,11 @@ export default class MasterAdminAuthorization {
-       return;
-     }
- 
-+    if (requestSession.kind !== "user" && LocalAccess.isAllowed(req)) {
-+      next();
-+      return;
++    /// What tells callers apart, once the boot has made it.
++    pub(crate) fn auth_resolver(&self) -> Option<Arc<dyn AuthResolver>> {
++        let master_admins = self.master_admins.borrow();
++        master_admins
++            .as_ref()
++            .map(|admins| Arc::clone(&admins.resolver))
 +    }
 +
-     /*
-      * No token and an undecodable one are both 401, not 422: the access-token
-      * cookie expires with the JWT inside it, so an Admin Dashboard tab left
-diff --git a/packages/Common/Server/Middleware/ProjectAuthorization.ts b/packages/Common/Server/Middleware/ProjectAuthorization.ts
-index cfc1754..ed0880b 100644
---- a/packages/Common/Server/Middleware/ProjectAuthorization.ts
-+++ b/packages/Common/Server/Middleware/ProjectAuthorization.ts
-@@ -13,11 +13,13 @@ import Dictionary from "../../Types/Dictionary";
- import BadDataException from "../../Types/Exception/BadDataException";
- import ProjectBlockedException from "../../Types/Exception/ProjectBlockedException";
- import ObjectID from "../../Types/ObjectID";
-+import JSONWebTokenData from "../../Types/JsonWebTokenData";
- import { UserTenantAccessPermission } from "../../Types/Permission";
- import UserType from "../../Types/UserType";
- import GlobalConfig from "../../Models/DatabaseModels/GlobalConfig";
- import User from "../../Models/DatabaseModels/User";
- import APIKeyAccessPermission from "../Utils/APIKey/AccessPermission";
-+import LocalAccess from "../Utils/LocalAccess";
- import MasterApiKey from "../Utils/MasterApiKey";
- import RehashOnUse, {
-   RehashedCredential,
-@@ -343,6 +345,53 @@ export default class ProjectMiddleware {
-     return false;
-   }
- 
-+  /*
-+   * The master admin's session, for a local request that may act as them. Null
-+   * when it may not, or carries a key that works.
-+   */
-+  @CaptureSpan()
-+  public static async getLocalSession(
-+    req: ExpressRequest,
-+  ): Promise<JSONWebTokenData | null> {
-+    if (!LocalAccess.isAllowed(req)) {
-+      return null;
-+    }
-+
-+    const apiKey: ObjectID | null = ProjectMiddleware.getApiKey(req);
-+
-+    if (
-+      apiKey &&
-+      ((await ApiKeyService.findApiKey(apiKey)) ||
-+        (await ProjectMiddleware.isMasterApiKey(apiKey)))
-+    ) {
-+      return null;
-+    }
-+
-+    const user: User | null = await ProjectMiddleware.getMasterAdminUser();
-+
-+    return user
-+      ? {
-+          userId: user.id!,
-+          isMasterAdmin: true,
-+          email: user.email!,
-+          name: user.name!,
-+          isGlobalLogin: true,
-+        }
-+      : null;
-+  }
-+
-+  // The project a local request that names none is for: the default key's.
-+  @CaptureSpan()
-+  public static async getLocalProjectId(): Promise<ObjectID | null> {
-+    const defaultKey: string | undefined =
-+      process.env["ONEUPTIME_DEFAULT_API_KEY"];
-+
-+    return defaultKey
-+      ? (await ApiKeyService.findApiKey(new ObjectID(defaultKey)))?.projectId ||
-+          null
-+      : null;
-+  }
-+
-   @CaptureSpan()
-   public static async isValidProjectIdAndApiKeyMiddleware(
-     req: ExpressRequest,
-diff --git a/packages/Common/Server/Middleware/TelemetryIngest.ts b/packages/Common/Server/Middleware/TelemetryIngest.ts
-index 62f4bf7..70f477a 100644
---- a/packages/Common/Server/Middleware/TelemetryIngest.ts
-+++ b/packages/Common/Server/Middleware/TelemetryIngest.ts
-@@ -583,6 +583,10 @@ export default class TelemetryIngest {
-           | undefined;
-       }
- 
-+      if (!oneuptimeToken) {
-+        oneuptimeToken = process.env["ONEUPTIME_DEFAULT_INGESTION_KEY"];
-+      }
-+
-       if (!oneuptimeToken) {
-         /*
-          * At debug, and counted (#10703): this comes from anyone, before
-@@ -629,7 +633,7 @@ export default class TelemetryIngest {
-        * collapsing into an indistinguishable "invalid token".
-        */
-       const policy: TelemetryIngestionKeyPolicy | null =
--        await TelemetryIngestionKeyService.getPolicyFromSecretKey(
-+        await TelemetryIngestionKeyService.getPolicyFromSecretKeyOrDefault(
-           oneuptimeToken.toString(),
-         );
- 
-diff --git a/packages/Common/Server/Middleware/UserAuthorization.ts b/packages/Common/Server/Middleware/UserAuthorization.ts
-index ebae15c..0c0675e 100644
---- a/packages/Common/Server/Middleware/UserAuthorization.ts
-+++ b/packages/Common/Server/Middleware/UserAuthorization.ts
-@@ -14,6 +14,7 @@ import {
- } from "../Utils/Express";
- import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
- import JSONWebToken from "../Utils/JsonWebToken";
-+import LocalAccess from "../Utils/LocalAccess";
- import logger, { getLogAttributesFromRequest } from "../Utils/Logger";
- import Response from "../Utils/Response";
- import McpDelegationAuthorization from "./McpDelegationAuthorization";
-@@ -1147,8 +1148,24 @@ export default class UserMiddleware {
-       return await McpDelegationAuthorization.authorize(req, res, next);
-     }
- 
--    const tenantId: ObjectID | null = ProjectMiddleware.getProjectId(req);
-+    let tenantId: ObjectID | null = ProjectMiddleware.getProjectId(req);
-     const oneuptimeRequest: OneUptimeRequest = req as OneUptimeRequest;
-+    let localSession: JSONWebTokenData | null = null;
-+
-+    try {
-+      if (
-+        LocalAccess.isAllowed(req) &&
-+        (await UserMiddleware.readRequestSession(req)).kind !== "user"
-+      ) {
-+        localSession = await ProjectMiddleware.getLocalSession(req);
-+      }
-+
-+      if (localSession && !tenantId && !MultiTenantQuery.isRequested(req)) {
-+        tenantId = await ProjectMiddleware.getLocalProjectId();
-+      }
-+    } catch (err) {
-+      return Response.sendErrorResponse(req, res, err as Exception);
-+    }
- 
-     /*
-      * In the project the request names, or across the caller's projects -
-@@ -1174,7 +1191,7 @@ export default class UserMiddleware {
-       void ProjectService.updateLastActive(tenantId);
-     }
- 
--    if (ProjectMiddleware.hasApiKey(req)) {
-+    if (!localSession && ProjectMiddleware.hasApiKey(req)) {
-       return await ProjectMiddleware.isValidProjectIdAndApiKeyMiddleware(
-         req,
-         res,
-@@ -1186,7 +1203,9 @@ export default class UserMiddleware {
-     let requestSession: RequestSession;
- 
-     try {
--      requestSession = await UserMiddleware.readRequestSession(req);
-+      requestSession = localSession
-+        ? { kind: "user", session: localSession }
-+        : await UserMiddleware.readRequestSession(req);
-     } catch (err) {
-       return Response.sendErrorResponse(req, res, err as Exception);
-     }
-diff --git a/packages/Common/Server/Services/ApiKeyService.ts b/packages/Common/Server/Services/ApiKeyService.ts
-index a5b68f8..c931466 100644
---- a/packages/Common/Server/Services/ApiKeyService.ts
-+++ b/packages/Common/Server/Services/ApiKeyService.ts
-@@ -184,7 +184,14 @@ export class Service extends DatabaseService<Model> {
-   protected override async onBeforeCreate(
-     createBy: CreateBy<Model>,
-   ): Promise<OnCreate<Model>> {
--    const apiKey: string = HashedApiKey.generate();
-+    const defaultKey: string | undefined =
-+      process.env["ONEUPTIME_DEFAULT_API_KEY"];
-+    const apiKey: string =
-+      defaultKey &&
-+      createBy.data.name === "Default" &&
-+      !(await this.findLiveKeyByHash(HashedApiKey.hash(defaultKey)))
-+        ? defaultKey
-+        : HashedApiKey.generate();
- 
-     createBy.data.apiKey = new HashedString(HashedApiKey.hash(apiKey), true);
-     createBy.data.apiKeyHint = HashedApiKey.getHint(apiKey);
-diff --git a/packages/Common/Server/Services/TelemetryIngestionKeyService.ts b/packages/Common/Server/Services/TelemetryIngestionKeyService.ts
-index 948c0bc..61a077d 100644
---- a/packages/Common/Server/Services/TelemetryIngestionKeyService.ts
-+++ b/packages/Common/Server/Services/TelemetryIngestionKeyService.ts
-@@ -983,6 +983,22 @@ export class Service extends DatabaseService<Model> {
-    * indistinguishable in every one of those call sites - and would change the
-    * behaviour of any caller that has not been updated yet.
-    */
-+  @CaptureSpan()
-+  public async getPolicyFromSecretKeyOrDefault(
-+    secretKey: string,
-+  ): Promise<TelemetryIngestionKeyPolicy | null> {
-+    const policy: TelemetryIngestionKeyPolicy | null =
-+      await this.getPolicyFromSecretKey(secretKey);
-+    const defaultKey: string | undefined =
-+      process.env["ONEUPTIME_DEFAULT_INGESTION_KEY"];
-+
-+    if (policy || !defaultKey) {
-+      return policy;
-+    }
-+
-+    return await this.getPolicyFromSecretKey(defaultKey);
-+  }
-+
-   @CaptureSpan()
-   public async getProjectIdFromSecretKey(
-     secretKey: string,
-diff --git a/packages/Common/Server/Utils/LocalAccess.ts b/packages/Common/Server/Utils/LocalAccess.ts
+     /// Lets `master_admins` read `/api/runtime-info`, which answers nobody until then (the boot
+     /// does it once it made the resolver that signs them in).
+     pub fn answer_master_admins(&self, master_admins: MasterAdmins) {
+diff --git a/rust/crates/ou-app/src/lib.rs b/rust/crates/ou-app/src/lib.rs
+index 08a406f..a314d81 100644
+--- a/rust/crates/ou-app/src/lib.rs
++++ b/rust/crates/ou-app/src/lib.rs
+@@ -59,6 +59,7 @@ pub mod keys;
+ mod latest_arrivals;
+ pub mod left_in_valkey;
+ pub mod licensing;
++mod local_access;
+ pub mod mail;
+ pub mod mcp_docs;
+ pub mod milestones;
+@@ -356,7 +357,11 @@ pub async fn compose(inputs: ServerInputs<'_>) -> Result<AppServer, AppError> {
+     let app_routes = boot
+         .guard(routes.router())
+         .merge(health.routes())
+-        .merge(features::runtime_info(routes.clone(), inputs.config));
++        .merge(features::runtime_info(routes.clone(), inputs.config))
++        .layer(axum::middleware::from_fn_with_state(
++            routes.clone(),
++            local_access::act_as_master_admin,
++        ));
+     let router = http::wrap(
+         build_runtime_router(runtime, app_routes),
+         &http::HttpSettings::new(inputs.config, inputs.env),
+diff --git a/rust/crates/ou-app/src/local_access.rs b/rust/crates/ou-app/src/local_access.rs
 new file mode 100644
-index 0000000..471e849
+index 0000000..6cfa040
 --- /dev/null
-+++ b/packages/Common/Server/Utils/LocalAccess.ts
-@@ -0,0 +1,64 @@
-+import { ExpressRequest } from "./Express";
++++ b/rust/crates/ou-app/src/local_access.rs
+@@ -0,0 +1,120 @@
++//! Lets local requests without credentials act as the master admin (`ou_security::local_access`).
 +
-+const LOOPBACK_ADDRESSES: Array<string> = [
-+  "127.0.0.1",
-+  "::1",
-+  "::ffff:127.0.0.1",
-+];
-+const LOOPBACK_HOSTS: Array<string> = ["localhost", "127.0.0.1", "[::1]"];
++use std::net::SocketAddr;
 +
-+/*
-+ * Whether a request may do anything without signing in, which
-+ * ONEUPTIME_ALLOW_LOCAL_ACCESS turns on for local development.
-+ */
-+export default class LocalAccess {
-+  public static isEnabled(): boolean {
-+    return process.env["ONEUPTIME_ALLOW_LOCAL_ACCESS"] === "true";
-+  }
++use axum::extract::{ConnectInfo, Request, State};
++use axum::http::{header, HeaderMap, HeaderValue};
++use axum::middleware::Next;
++use axum::response::Response;
++use ou_base_api::{
++    extract_user_access_token, with_local_session, AuthResolver, ResolvedApiKey,
++    LOCAL_SESSION_TOKEN,
++};
++use ou_mcp::{McpOAuthSecret, HEADER_X_API_KEY};
++use ou_security::local_access;
++use ou_wire::HEADER_API_KEY;
++use uuid::Uuid;
 +
-+  public static isAllowed(req: ExpressRequest): boolean {
-+    // OneUptime's own pages sign in by themselves, and need the 401 that renews it.
-+    return (
-+      LocalAccess.isEnabled() &&
-+      req.headers["sec-fetch-site"] !== "same-origin" &&
-+      LocalAccess.isLocal(req)
-+    );
-+  }
++use crate::features::Routes;
 +
-+  // Whether a request comes from this machine, and not from another website open on it.
-+  public static isLocal(req: ExpressRequest): boolean {
-+    // The ingress only listens on loopback, so what it passes on is local too.
-+    if (
-+      !LOOPBACK_ADDRESSES.includes(req.socket?.remoteAddress || "") ||
-+      !LocalAccess.isLoopbackUrl(`http://${req.headers.host || ""}`)
-+    ) {
-+      return false;
++/// Runs a local request that has no session and no key, or one nobody knows, in the master
++/// admin's local session. MCP has no sessions: there it gets the default API key.
++pub(crate) async fn act_as_master_admin(
++    State(routes): State<Routes>,
++    request: Request,
++    next: Next,
++) -> Response {
++    let peer = request
++        .extensions()
++        .get::<ConnectInfo<SocketAddr>>()
++        .map(|peer| peer.0.ip());
++    if !local_access::is_allowed(request.headers(), peer) {
++        return next.run(request).await;
++    }
++    // None until the boot has made it.
++    let Some(resolver) = routes.auth_resolver() else {
++        return next.run(request).await;
++    };
++    let resolver = resolver.as_ref();
++    let default_key = local_access::setting("ONEUPTIME_DEFAULT_API_KEY")
++        .and_then(|key| Uuid::parse_str(&key).ok());
++    let (mut parts, body) = request.into_parts();
++
++    if is_mcp(parts.uri.path()) {
++        if let Some(default_key) = default_key {
++            let is_usable = match mcp_credential(&parts.headers) {
++                Some(sent) => {
++                    McpOAuthSecret::looks_like_issued_secret(sent)
++                        || is_known_key(resolver, sent).await
++                }
++                None => false,
++            };
++            if !is_usable {
++                if let Ok(key) = HeaderValue::from_str(&default_key.to_string()) {
++                    parts.headers.remove(header::AUTHORIZATION);
++                    parts.headers.insert(HEADER_X_API_KEY, key);
++                }
++            }
++        }
++        return next.run(Request::from_parts(parts, body)).await;
 +    }
 +
-+    const site: string | undefined = req.headers["sec-fetch-site"] as
-+      | string
-+      | undefined;
-+
-+    if (site === "same-origin") {
-+      return true;
++    let has_session = match extract_user_access_token(&parts.headers) {
++        Some(token) => resolver.resolve_user_session(&token).await.is_ok(),
++        None => false,
++    };
++    // There is no master admin to act as until somebody signs up.
++    if has_session
++        || with_local_session(None, resolver.resolve_user_session(LOCAL_SESSION_TOKEN))
++            .await
++            .is_err()
++    {
++        return next.run(Request::from_parts(parts, body)).await;
 +    }
 +
-+    /*
-+     * CORS lets every website call this server, so a browser here could be
-+     * sending this for any page it has open: only local pages may.
-+     */
-+    if (req.headers.origin) {
-+      return LocalAccess.isLoopbackUrl(req.headers.origin);
++    let has_key = match text(&parts.headers, HEADER_API_KEY) {
++        Some(key) => is_known_key(resolver, key).await,
++        None => false,
++    };
++    let mut project_id = None;
++    if !has_key {
++        parts.headers.remove(HEADER_API_KEY);
++        if let Some(default_key) = default_key {
++            if let Ok(Some(ResolvedApiKey::Project { project_id: id, .. })) =
++                resolver.resolve_api_key(default_key).await
++            {
++                project_id = Some(id);
++            }
++        }
 +    }
-+
-+    return !site || site === "none";
-+  }
-+
-+  private static isLoopbackUrl(url: string): boolean {
-+    try {
-+      return LOOPBACK_HOSTS.includes(new URL(url).hostname);
-+    } catch {
-+      return false;
-+    }
-+  }
++    with_local_session(project_id, next.run(Request::from_parts(parts, body))).await
 +}
-diff --git a/packages/Common/Server/Utils/Reauthentication/Reauthentication.ts b/packages/Common/Server/Utils/Reauthentication/Reauthentication.ts
-index 824087b..03fc5e0 100644
---- a/packages/Common/Server/Utils/Reauthentication/Reauthentication.ts
-+++ b/packages/Common/Server/Utils/Reauthentication/Reauthentication.ts
-@@ -1,3 +1,4 @@
-+import LocalAccess from "../LocalAccess";
- import Redis, { ClientType } from "../../Infrastructure/Redis";
- import IdentityRateLimit, {
-   IdentityRateLimitBucket,
-@@ -455,7 +456,7 @@ export default class Reauthentication {
-     props: DatabaseCommonInteractionProps,
-     purpose: ReauthenticationPurpose = ReauthenticationPurpose.OwnSignIn,
-   ): Promise<void> {
--    if (props.isRoot) {
-+    if (props.isRoot || LocalAccess.isEnabled()) {
-       return;
-     }
++
++/// Whether `path` is the MCP server's, its OAuth pages aside, which go by a session.
++fn is_mcp(path: &str) -> bool {
++    path == "/mcp" || (path.starts_with("/mcp/") && !path.starts_with("/mcp/oauth/"))
++}
++
++/// The credential the MCP server would read.
++fn mcp_credential(headers: &HeaderMap) -> Option<&str> {
++    text(headers, HEADER_X_API_KEY).or_else(|| {
++        let sent = text(headers, header::AUTHORIZATION.as_str())?;
++        match sent.split_once(' ') {
++            Some((scheme, token)) if scheme.eq_ignore_ascii_case("bearer") => Some(token.trim()),
++            _ => Some(sent),
++        }
++    })
++}
++
++fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
++    let value = headers.get(name)?.to_str().ok()?.trim();
++    (!value.is_empty()).then_some(value)
++}
++
++/// Whether `key` is an API key. One that could not be looked up is left to the route to answer.
++async fn is_known_key(resolver: &dyn AuthResolver, key: &str) -> bool {
++    match Uuid::parse_str(key) {
++        Ok(id) if key.len() == 36 => !matches!(resolver.resolve_api_key(id).await, Ok(None)),
++        _ => false,
++    }
++}
+diff --git a/rust/crates/ou-auth/src/router/account.rs b/rust/crates/ou-auth/src/router/account.rs
+index 609f50d..1a5b182 100644
+--- a/rust/crates/ou-auth/src/router/account.rs
++++ b/rust/crates/ou-auth/src/router/account.rs
+@@ -2,6 +2,8 @@
  
+ use super::*;
+ use crate::second_step::SSO_MANAGED_SIGN_IN_MESSAGE;
++use axum::Extension;
++use ou_security::local_access;
+ 
+ // ============================================================================
+ // 1. Core Auth, Account Lifecycle, 2FA & Passkey Handlers
+@@ -35,6 +37,43 @@ pub(super) async fn handle_login(
+     .await
+ }
+ 
++/// Signs a browser on this machine in as `ONEUPTIME_AUTO_LOGIN_EMAIL`, when that is set.
++pub(super) async fn handle_auto_login(
++    State(state): State<Arc<IdentityAppState>>,
++    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
++    headers: HeaderMap,
++    meta: RequestMeta,
++) -> Result<Response, AuthError> {
++    let peer = peer.map(|Extension(ConnectInfo(address))| address.ip());
++    let email = local_access::setting("ONEUPTIME_AUTO_LOGIN_EMAIL")
++        .filter(|_| local_access::is_local(&headers, peer))
++        .ok_or_else(|| AuthError::BadData("Automatic sign-in is off.".to_string()))?;
++    let user = state
++        .store
++        .find_user_by_email(&email)
++        .await?
++        .filter(|user| !user.is_blocked)
++        .ok_or_else(|| {
++            AuthError::BadData("The automatic sign-in account is missing.".to_string())
++        })?;
++    refresh_all_permissions(&state, &user).await?;
++    let (_, _, cookies) = issue_user_session(
++        &state,
++        &user,
++        true,
++        &headers,
++        &meta,
++        extract_device_info(&headers, None),
++        Some(SessionSignIn::simple(SignInMethod::Password)),
++    )
++    .await?;
++    Ok(json_with_cookies(
++        StatusCode::OK,
++        user_answer(&user, None),
++        &cookies,
++    ))
++}
++
+ pub(super) async fn handle_login_with_magic_link(
+     State(state): State<Arc<IdentityAppState>>,
+     headers: HeaderMap,
+diff --git a/rust/crates/ou-auth/src/router/mod.rs b/rust/crates/ou-auth/src/router/mod.rs
+index 2739624..ad3e856 100644
+--- a/rust/crates/ou-auth/src/router/mod.rs
++++ b/rust/crates/ou-auth/src/router/mod.rs
+@@ -707,6 +707,7 @@ fn identity_core_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppSt
+                 Bucket::Login,
+             ),
+         )
++        .route("/auto-login", post(handle_auto_login))
+         .route(
+             "/login-with-magic-link",
+             limited(
+diff --git a/rust/crates/ou-auth/src/router/two_factor.rs b/rust/crates/ou-auth/src/router/two_factor.rs
+index fd1509a..f86a7ee 100644
+--- a/rust/crates/ou-auth/src/router/two_factor.rs
++++ b/rust/crates/ou-auth/src/router/two_factor.rs
+@@ -691,6 +691,9 @@ pub(super) async fn assert_session_reauthenticated(
+     session: &UserSessionRecord,
+ ) -> Result<(), AuthError> {
+     second_step::assert_may_change_local_sign_in(state.store.as_ref(), user).await?;
++    if ou_security::local_access::is_enabled() {
++        return Ok(());
++    }
+     let now_ms = Utc::now().timestamp_millis();
+     let cache_unknown = match is_reauthentication_confirmed(
+         state.challenges.as_ref(),
+diff --git a/rust/crates/ou-base-api/src/auth.rs b/rust/crates/ou-base-api/src/auth.rs
+index 1304a1d..c607efa 100644
+--- a/rust/crates/ou-base-api/src/auth.rs
++++ b/rust/crates/ou-base-api/src/auth.rs
+@@ -331,7 +331,33 @@ pub fn extract_project_id_raw(input: &AuthRequestInput) -> Option<String> {
+     {
+         return Some(v.trim().to_string());
+     }
+-    None
++    if is_multi_tenant_header(&input.headers) {
++        return None;
++    }
++    LOCAL_SESSION.try_with(Clone::clone).ok().flatten()
++}
++
++tokio::task_local! {
++    /// The project of a request in the local session, when it names none.
++    static LOCAL_SESSION: Option<String>;
++}
++
++/// What [`extract_user_access_token`] answers in the local session. Means nothing outside it, so
++/// a client gains nothing by sending it.
++pub const LOCAL_SESSION_TOKEN: &str = "local";
++
++/// Runs `request` signed in as the master admin, in `project_id` when it names no project
++/// (`ou_security::local_access`).
++pub async fn with_local_session<F: std::future::Future>(
++    project_id: Option<String>,
++    request: F,
++) -> F::Output {
++    LOCAL_SESSION.scope(project_id, request).await
++}
++
++/// Whether the running request is in the local session.
++pub(crate) fn is_local_session() -> bool {
++    LOCAL_SESSION.try_with(|_| ()).is_ok()
+ }
+ 
+ /// The value of cookie `cookie_name` as Node's `cookie-parser` (`cookie` 0.7) reads it: the
+@@ -398,6 +424,9 @@ fn decode_uri_component(text: &str) -> Option<String> {
+ 
+ /// Extracts a user access token (`user-token` cookie first, then `Authorization: Bearer <token>`).
+ pub fn extract_user_access_token(headers: &HeaderMap) -> Option<String> {
++    if is_local_session() {
++        return Some(LOCAL_SESSION_TOKEN.to_string());
++    }
+     // An empty cookie is no token: Node goes on to the `Authorization` header.
+     if let Some(cookie) = extract_cookie_value(headers, COOKIE_USER_TOKEN).filter(|c| !c.is_empty())
+     {
+diff --git a/rust/crates/ou-base-api/src/lib.rs b/rust/crates/ou-base-api/src/lib.rs
+index 850db36..3b46247 100644
+--- a/rust/crates/ou-base-api/src/lib.rs
++++ b/rust/crates/ou-base-api/src/lib.rs
+@@ -24,10 +24,11 @@ mod with_text;
+ pub use auth::InMemoryAuthResolver;
+ pub use auth::{
+     authenticate_request, extract_cookie_value, extract_project_id_raw, extract_user_access_token,
+-    projects_awaiting_sso_sign_in, resolve_caller, resolve_user_middleware, AuthRefusal,
+-    AuthRequestInput, AuthResolver, McpDelegationClaims, ProjectAuthState, ProjectPlan, RefusedBy,
+-    ResolvedApiKey, SsoCheckStatus, SsoEvidence, SsoShown, UserSessionClaims, COOKIE_USER_TOKEN,
+-    HEADER_MCP_DELEGATION, HEADER_PROJECT_ID, MASTER_API_KEY_AUDIT_NAME,
++    projects_awaiting_sso_sign_in, resolve_caller, resolve_user_middleware, with_local_session,
++    AuthRefusal, AuthRequestInput, AuthResolver, McpDelegationClaims, ProjectAuthState,
++    ProjectPlan, RefusedBy, ResolvedApiKey, SsoCheckStatus, SsoEvidence, SsoShown,
++    UserSessionClaims, COOKIE_USER_TOKEN, HEADER_MCP_DELEGATION, HEADER_PROJECT_ID,
++    LOCAL_SESSION_TOKEN, MASTER_API_KEY_AUDIT_NAME,
+ };
+ pub use markdown_files::{
+     read_record_files, record_not_found, MarkdownFile, MarkdownFileLeftOut,
+diff --git a/rust/crates/ou-base-api/src/pg_auth/api_keys.rs b/rust/crates/ou-base-api/src/pg_auth/api_keys.rs
+index 6bc6289..fba2186 100644
+--- a/rust/crates/ou-base-api/src/pg_auth/api_keys.rs
++++ b/rust/crates/ou-base-api/src/pg_auth/api_keys.rs
+@@ -600,7 +600,7 @@ impl PgAuthResolver {
+ 
+     /// `ProjectMiddleware.getMasterAdminUser`: the newest master admin; kept only once there
+     /// is one.
+-    async fn master_admin_user(&self) -> Result<Option<String>, DbError> {
++    pub(super) async fn master_admin_user(&self) -> Result<Option<String>, DbError> {
+         let pool = self.pool.clone();
+         self.master_admin
+             .get_or_load(
+diff --git a/rust/crates/ou-base-api/src/pg_auth/standing.rs b/rust/crates/ou-base-api/src/pg_auth/standing.rs
+index e6bf3e1..4e0acf8 100644
+--- a/rust/crates/ou-base-api/src/pg_auth/standing.rs
++++ b/rust/crates/ou-base-api/src/pg_auth/standing.rs
+@@ -5,7 +5,9 @@
+ //! `UserMiddleware.readRequestSession` reads it.
+ 
+ use super::PgAuthResolver;
+-use crate::auth::{ProjectAuthState, ProjectPlan, UserSessionClaims};
++use crate::auth::{
++    is_local_session, ProjectAuthState, ProjectPlan, UserSessionClaims, LOCAL_SESSION_TOKEN,
++};
+ use crate::session_length::session_end_reached_by;
+ use crate::session_token::{decode_session_token, SessionToken};
+ use crate::signing_key::database_error;
+@@ -114,6 +116,14 @@ impl PgAuthResolver {
+         &self,
+         raw_token: &str,
+     ) -> Result<UserSessionClaims, DbError> {
++        if raw_token == LOCAL_SESSION_TOKEN && is_local_session() {
++            return Ok(UserSessionClaims {
++                user_id: self.master_admin_user().await?.ok_or_else(invalid_token)?,
++                session_id: None,
++                is_master_admin: true,
++                exp: None,
++            });
++        }
+         let now_ms = self.now_ms();
+         let token =
+             decode_session_token(raw_token, &self.signing_key, now_ms).map_err(|refusal| {
+diff --git a/rust/crates/ou-domain-core/src/reauthentication.rs b/rust/crates/ou-domain-core/src/reauthentication.rs
+index 2e58b4f..70d7409 100644
+--- a/rust/crates/ou-domain-core/src/reauthentication.rs
++++ b/rust/crates/ou-domain-core/src/reauthentication.rs
+@@ -456,6 +456,9 @@ pub(crate) async fn assert_confirmed(
+     props: &InteractionProps,
+     purpose: ReauthenticationPurpose,
+ ) -> Result<(), DomainError> {
++    if ou_security::local_access::is_enabled() {
++        return Ok(());
++    }
+     let session = session_of(props, purpose)?;
+     if confirmed_until(state, &session, None).await?.is_some() {
+         return Ok(());
+diff --git a/rust/crates/ou-ingest/src/auth.rs b/rust/crates/ou-ingest/src/auth.rs
+index 05eafee..18afa6e 100644
+--- a/rust/crates/ou-ingest/src/auth.rs
++++ b/rust/crates/ou-ingest/src/auth.rs
+@@ -1036,7 +1036,11 @@ pub async fn check_telemetry_token(
+     token: Option<&str>,
+     surface: TelemetryIngestSurface,
+ ) -> Result<TelemetryKeyPolicy, AuthRefusal> {
+-    let raw = token.unwrap_or("");
++    let default_key = ou_security::local_access::setting("ONEUPTIME_DEFAULT_INGESTION_KEY");
++    let raw = token
++        .filter(|token| !token.is_empty())
++        .or(default_key.as_deref())
++        .unwrap_or("");
+     if raw.is_empty() {
+         count_unknown_key_refusal(surface, UnknownIngestionKeyRefusal::Missing);
+         return Err(AuthRefusal::guard(
+diff --git a/rust/crates/ou-model-hooks/src/api_key.rs b/rust/crates/ou-model-hooks/src/api_key.rs
+index a95395d..178c3d2 100644
+--- a/rust/crates/ou-model-hooks/src/api_key.rs
++++ b/rust/crates/ou-model-hooks/src/api_key.rs
+@@ -16,8 +16,9 @@ use async_trait::async_trait;
+ use ou_crypto::legacy_hash_bare;
+ use ou_db_pg::{
+     CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, ModelHooks, OnCreate, OnDelete,
+-    OnFind, OnUpdate, PgRow, UpdateBy,
++    OnFind, OnUpdate, PgRow, PgService, UpdateBy,
+ };
++use ou_security::local_access::setting;
+ use serde_json::{Map, Value};
+ use std::fmt;
+ use std::sync::Arc;
+@@ -121,6 +122,30 @@ fn generate_raw_key() -> String {
+     Uuid::new_v4().to_string()
+ }
+ 
++/// The raw key of a new key named `name`: `ONEUPTIME_DEFAULT_API_KEY` for the first one named
++/// `Default`, so that it is known before it is made, and a random one for any other.
++async fn raw_key_for(service: &PgService, name: Option<&Value>) -> Result<String, DbError> {
++    let is_default = name.and_then(Value::as_str) == Some("Default");
++    let default_key = setting("ONEUPTIME_DEFAULT_API_KEY").filter(|_| is_default);
++    let (Some(default_key), Some(pool)) = (default_key, service.primary_pool()) else {
++        return Ok(generate_raw_key());
++    };
++    let is_taken: bool = sqlx::query_scalar(
++        r#"SELECT EXISTS (
++            SELECT 1 FROM "ApiKey" WHERE "apiKey" = $1 AND "deletedAt" IS NULL
++        )"#,
++    )
++    .bind(hash_api_key(&default_key, service.encryption_secret()))
++    .fetch_one(pool)
++    .await
++    .map_err(|e| DbError::Database(e.to_string()))?;
++    Ok(if is_taken {
++        generate_raw_key()
++    } else {
++        default_key
++    })
++}
++
+ fn is_sha256_hex(value: &str) -> bool {
+     value.len() == 64
+         && value
+@@ -228,7 +253,7 @@ impl ModelHooks for ApiKeyHooks {
+                     }
+                 }
+                 None => {
+-                    let raw = generate_raw_key();
++                    let raw = raw_key_for(ctx.service, create_by.data.get("name")).await?;
+                     let digest = hash_api_key(&raw, encryption_secret);
+                     let hint = hint_from_raw(&raw);
+                     ApiKeyCreateCarry {
+@@ -243,7 +268,7 @@ impl ModelHooks for ApiKeyHooks {
+             // before post-hook column checks and stamp them in `on_create_permitted`.
+             create_by.data.remove("apiKey");
+             create_by.data.remove("apiKeyHint");
+-            let raw = generate_raw_key();
++            let raw = raw_key_for(ctx.service, create_by.data.get("name")).await?;
+             let digest = hash_api_key(&raw, encryption_secret);
+             let hint = hint_from_raw(&raw);
+             ApiKeyCreateCarry {
+diff --git a/rust/crates/ou-model-hooks/src/user_totp_auth.rs b/rust/crates/ou-model-hooks/src/user_totp_auth.rs
+index 4ec8f67..003e009 100644
+--- a/rust/crates/ou-model-hooks/src/user_totp_auth.rs
++++ b/rust/crates/ou-model-hooks/src/user_totp_auth.rs
+@@ -146,7 +146,7 @@ pub(crate) async fn assert_reauthenticated(
+     props: &InteractionProps,
+     purpose: ReauthenticationPurpose,
+ ) -> Result<(), DbError> {
+-    if props.is_root {
++    if props.is_root || ou_security::local_access::is_enabled() {
+         return Ok(());
+     }
+     let user_id = props
+diff --git a/rust/crates/ou-security/src/lib.rs b/rust/crates/ou-security/src/lib.rs
+index 35f9851..250f69f 100644
+--- a/rust/crates/ou-security/src/lib.rs
++++ b/rust/crates/ou-security/src/lib.rs
+@@ -10,6 +10,7 @@ pub mod email_domain_blocklist;
+ pub mod event_normalizer;
+ pub mod google_secops_udm;
+ pub mod http_guards;
++pub mod local_access;
+ pub mod log_parsers;
+ pub mod malware_scan;
+ pub mod mitre;
+diff --git a/rust/crates/ou-security/src/local_access.rs b/rust/crates/ou-security/src/local_access.rs
+new file mode 100644
+index 0000000..c6e788e
+--- /dev/null
++++ b/rust/crates/ou-security/src/local_access.rs
+@@ -0,0 +1,65 @@
++//! Access without credentials for programs on this machine, for a development server that only
++//! this machine reaches. Off unless `ONEUPTIME_ALLOW_LOCAL_ACCESS` is `true`.
++
++use http::HeaderMap;
++use std::net::IpAddr;
++use url::Url;
++
++/// Whether local requests need no credentials.
++pub fn is_enabled() -> bool {
++    setting("ONEUPTIME_ALLOW_LOCAL_ACCESS").as_deref() == Some("true")
++}
++
++/// The environment variable `name`, unless it is unset or empty.
++pub fn setting(name: &str) -> Option<String> {
++    std::env::var(name).ok().filter(|value| !value.is_empty())
++}
++
++/// Whether a request without credentials is let in. The dashboard's own requests are not: they
++/// go by its session.
++pub fn is_allowed(headers: &HeaderMap, peer: Option<IpAddr>) -> bool {
++    is_enabled()
++        && only_value(headers, "sec-fetch-site") != Some("same-origin")
++        && is_local(headers, peer)
++}
++
++/// Whether a request was made on this machine, and not by a website open in its browser. A
++/// reverse proxy on this machine is a loopback peer too, so the `Host` it passes on is checked.
++pub fn is_local(headers: &HeaderMap, peer: Option<IpAddr>) -> bool {
++    if !peer.is_some_and(|ip| ip.to_canonical().is_loopback()) {
++        return false;
++    }
++    let (Some(host), Some(origin), Some(site)) = (
++        only_value(headers, "host"),
++        only_value(headers, "origin"),
++        only_value(headers, "sec-fetch-site"),
++    ) else {
++        return false;
++    };
++    if !is_local_url(&format!("http://{host}")) {
++        return false;
++    }
++    if site == "same-origin" {
++        return true;
++    }
++    if origin.is_empty() {
++        // A website's plain GET has no `Origin`, only `Sec-Fetch-Site`.
++        return matches!(site, "" | "none");
++    }
++    is_local_url(origin)
++}
++
++fn is_local_url(url: &str) -> bool {
++    Url::parse(url)
++        .is_ok_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
++}
++
++/// A header's value, empty when it is missing. `None` when it is repeated or is not text.
++fn only_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
++    let mut values = headers.get_all(name).iter();
++    match (values.next(), values.next()) {
++        (None, _) => Some(""),
++        (Some(value), None) => value.to_str().ok().map(str::trim),
++        (Some(_), Some(_)) => None,
++    }
++}
+diff --git a/rust/crates/ou-telemetry/src/auth.rs b/rust/crates/ou-telemetry/src/auth.rs
+index c3203d1..13941cc 100644
+--- a/rust/crates/ou-telemetry/src/auth.rs
++++ b/rust/crates/ou-telemetry/src/auth.rs
+@@ -483,6 +483,7 @@ impl TelemetryIngestionSwitch {
+ /// 1. `x-oneuptime-token`
+ /// 2. `x-oneuptime-service-token`
+ /// 3. `x-oneuptime-ingestion-key`
++/// 4. `ONEUPTIME_DEFAULT_INGESTION_KEY`, when it is set
+ ///
+ /// Deliberately NEVER reads `Authorization: Bearer` or query strings.
+ pub fn extract_ingestion_token(headers: &HeaderMap) -> Option<String> {
+@@ -495,7 +496,7 @@ pub fn extract_ingestion_token(headers: &HeaderMap) -> Option<String> {
+             return Some(val);
+         }
+     }
+-    None
++    ou_security::local_access::setting("ONEUPTIME_DEFAULT_INGESTION_KEY")
+ }
+ 
+ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+diff --git a/rust/crates/ou-telemetry/src/ingestion_keys.rs b/rust/crates/ou-telemetry/src/ingestion_keys.rs
+index 549ec63..9f5173f 100644
+--- a/rust/crates/ou-telemetry/src/ingestion_keys.rs
++++ b/rust/crates/ou-telemetry/src/ingestion_keys.rs
+@@ -530,10 +530,25 @@ impl PgIngestionKeys {
+ 
+     /// The key `secret` is, enabled or not, or `None` when no key is it
+     /// (`getPolicyFromSecretKey`). A usable key's project is held to the
+-    /// admission: blocked or unpaid, the key is refused with why.
++    /// admission: blocked or unpaid, the key is refused with why. A secret that is no key is
++    /// taken as `ONEUPTIME_DEFAULT_INGESTION_KEY`, when that is set.
+     pub async fn resolve(
+         &self,
+         secret: &str,
++    ) -> Result<Option<TelemetryIngestionKeyPolicy>, IngestionKeyError> {
++        let found = self.resolve_secret(secret).await?;
++        if found.is_some() {
++            return Ok(found);
++        }
++        match ou_security::local_access::setting("ONEUPTIME_DEFAULT_INGESTION_KEY") {
++            Some(default_key) if default_key != secret => self.resolve_secret(&default_key).await,
++            _ => Ok(None),
++        }
++    }
++
++    async fn resolve_secret(
++        &self,
++        secret: &str,
+     ) -> Result<Option<TelemetryIngestionKeyPolicy>, IngestionKeyError> {
+         let cache_key = sha256_hex(secret);
+         let cached = self.caches.lock().lookups.get(&cache_key, self.clock.now());

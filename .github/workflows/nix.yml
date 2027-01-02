@@ -21,6 +21,12 @@ jobs:
           primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
           save: false
+      # Compiling OneUptime can need more memory than the runner has
+      - run: |
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
       - run: nix flake check --impure
   # When nixpkgs or another input is updated that can change the output hash of a package that the devShells depend on
   # we want to be able to test to know that they eval and can actually build a usable shell

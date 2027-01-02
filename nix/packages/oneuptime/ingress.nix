@@ -36,6 +36,7 @@
           export NGINX_LISTEN_ADDRESS=127.0.0.1:
           export NGINX_INGEST_ACCESS_LOG=on
           export NGINX_RESOLVER=127.0.0.1
+          export NGINX_RESOLVER_VALID=30s
           export NGINX_HTTP2=on
           export NGINX_SSL_PROTOCOLS="TLSv1.2 TLSv1.3"
           export NGINX_SSL_ECDH_CURVE=X25519:prime256v1:secp384r1:secp521r1

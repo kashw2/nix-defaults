@@ -1,23 +1,33 @@
 { config, ... }:
 {
   perSystem =
-    { pkgs, ... }:
+    { pkgs, self', ... }:
+    let
+      upstream = config.flake.lib.oneuptime pkgs;
+    in
     {
-      packages.oneuptime-infrastructure-agent = pkgs.buildGoModule (finalAttrs: {
+      packages.oneuptime-infrastructure-agent = pkgs.stdenvNoCC.mkDerivation {
         pname = "oneuptime-infrastructure-agent";
-        inherit (config.flake.lib.oneuptime pkgs) version src;
+        inherit (upstream) version;
 
         __structuredAttrs = true;
 
-        sourceRoot = "${finalAttrs.src.name}/agents/InfrastructureAgent";
+        dontUnpack = true;
 
-        vendorHash = "sha256-FyJssgfjDB1MO6endcmess7DlttuRNuSSPe9N/GC/cU=";
+        # The one agent there is now reports the host's metrics unless told otherwise.
+        installPhase = ''
+          runHook preInstall
 
-        meta = (config.flake.lib.oneuptime pkgs).meta // {
+          install -d $out/bin
+          ln -s ${self'.packages.oneuptime-rust}/bin/oneuptime-agent $out/bin/oneuptime-infrastructure-agent
+
+          runHook postInstall
+        '';
+
+        meta = upstream.meta // {
           description = "Agent that reports host metrics to a OneUptime server";
           mainProgram = "oneuptime-infrastructure-agent";
-          platforms = pkgs.lib.platforms.unix ++ pkgs.lib.platforms.windows;
         };
-      });
+      };
     };
 }

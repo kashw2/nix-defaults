@@ -1,69 +1,42 @@
 { config, ... }:
 {
   perSystem =
-    { pkgs, ... }:
+    { pkgs, self', ... }:
+    let
+      upstream = config.flake.lib.oneuptime pkgs;
+    in
     {
-      packages.oneuptime-runner = pkgs.buildNpmPackage (finalAttrs: {
+      packages.oneuptime-runner = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
         pname = "oneuptime-runner";
-        inherit (config.flake.lib.oneuptime pkgs) version src;
+        inherit (upstream) version;
 
         __structuredAttrs = true;
 
-        sourceRoot = "${finalAttrs.src.name}/packages/Runner";
-
-        nodejs = pkgs.nodejs_26;
-
-        npmDepsHash = "sha256-K/aOwqISZlroQaSwzFNXGuUYUUyfQqmZ/3Cb8gFfdJo=";
-
         nativeBuildInputs = [ pkgs.makeWrapper ];
 
-        # unpackPhase only makes sourceRoot writable, and Common sits outside it.
-        postPatch = ''
-          chmod -R u+w ..
-        '';
+        dontUnpack = true;
 
-        # Runner depends on Common as `file:../Common`, so npm symlinks it rather than installing it.
-        preBuild = ''
-          (
-            cd ../Common
-            export npmDeps=${
-              pkgs.fetchNpmDeps {
-                name = "oneuptime-common-npm-deps-${finalAttrs.version}";
-                src = "${finalAttrs.src}/packages/Common";
-                hash = "sha256-/2s0V0M3FrIkxNQJMieJOYcbwjT3BGde8AZNKmQJXlk=";
-              }
-            }
-            npmConfigHook
-          )
-        '';
-
-        dontNpmBuild = true;
-
+        # Upstream's image also has a setuid launcher, which gives each JavaScript step a user
+        # of its own. The store cannot hold one, so steps run as the runner's user.
         installPhase = ''
           runHook preInstall
 
-          install -d $out/lib/oneuptime
-          cp -a ../Common $out/lib/oneuptime/Common
-          cp -a . $out/lib/oneuptime/Runner
-
-          makeWrapper ${pkgs.lib.getExe pkgs.nodejs_26} $out/bin/oneuptime-runner \
-            --chdir $out/lib/oneuptime/Runner \
-            --add-flags "--no-node-snapshot --require ts-node/register $out/lib/oneuptime/Runner/Index.ts" \
-            --set TS_NODE_TRANSPILE_ONLY 1 \
-            --set PRODUCTION true \
+          makeWrapper ${self'.packages.oneuptime-rust}/bin/oneuptime-runner $out/bin/oneuptime-runner \
             --set APP_VERSION ${finalAttrs.version} \
+            --set-default PORT 3875 \
             --prefix PATH : ${
-              # Runbook steps run under bash, it also supports code fixes which run under git
+              # Runbook steps run under bash and ssh, it also supports code fixes which run under git
               pkgs.lib.makeBinPath [
                 pkgs.bash
                 pkgs.git
+                pkgs.openssh
               ]
             }
 
           runHook postInstall
         '';
 
-        meta = (config.flake.lib.oneuptime pkgs).meta // {
+        meta = upstream.meta // {
           description = "OneUptime workflow and code-fix runner";
           mainProgram = "oneuptime-runner";
           platforms = pkgs.lib.platforms.linux;

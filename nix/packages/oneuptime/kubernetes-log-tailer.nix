@@ -1,44 +1,35 @@
 { config, ... }:
 {
   perSystem =
-    { pkgs, ... }:
+    { pkgs, self', ... }:
+    let
+      upstream = config.flake.lib.oneuptime pkgs;
+    in
     {
-      packages.oneuptime-kubernetes-log-tailer = pkgs.buildNpmPackage (finalAttrs: {
+      packages.oneuptime-kubernetes-log-tailer = pkgs.stdenvNoCC.mkDerivation {
         pname = "oneuptime-kubernetes-log-tailer";
-        inherit (config.flake.lib.oneuptime pkgs) version src;
+        inherit (upstream) version;
 
         __structuredAttrs = true;
 
-        sourceRoot = "${finalAttrs.src.name}/agents/KubernetesLogTailer";
-
-        nodejs = pkgs.nodejs_26;
-
-        npmDepsHash = "sha256-gAr+idBnMq9LLzaxs78zmY/n03sDon00XpuV8NHrQi4=";
-
-        npmBuildScript = "compile";
-
-        # Prevent inclusion of dev deps since we override installPhase
-        npmFlags = [ "--omit=dev" ];
-
         nativeBuildInputs = [ pkgs.makeWrapper ];
+
+        dontUnpack = true;
 
         installPhase = ''
           runHook preInstall
 
-          install -d $out/lib/oneuptime-kubernetes-log-tailer
-          cp -a build/dist node_modules $out/lib/oneuptime-kubernetes-log-tailer/
-
-          makeWrapper ${pkgs.lib.getExe pkgs.nodejs_26} $out/bin/oneuptime-kubernetes-log-tailer \
-            --add-flags $out/lib/oneuptime-kubernetes-log-tailer/dist/Index.js
+          makeWrapper ${self'.packages.oneuptime-rust}/bin/oneuptime-agent $out/bin/oneuptime-kubernetes-log-tailer \
+            --add-flags --collector=k8s-logs
 
           runHook postInstall
         '';
 
-        meta = (config.flake.lib.oneuptime pkgs).meta // {
+        meta = upstream.meta // {
           description = "Agent that forwards Kubernetes pod logs to OneUptime via OTLP";
           mainProgram = "oneuptime-kubernetes-log-tailer";
           platforms = pkgs.lib.platforms.linux;
         };
-      });
+      };
     };
 }
