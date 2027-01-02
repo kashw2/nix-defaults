@@ -16,18 +16,25 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v32
-      - uses: nix-community/cache-nix-action@v7
+      - uses: nix-community/cache-nix-action/restore@v7
+        id: cache
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
+          primary-key: nix-${{ runner.os }}-oneuptime-${{ hashFiles('flake.lock', 'nix/packages/oneuptime/**') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
-          save: false
       # Compiling OneUptime can need more memory than the runner has
       - run: |
           sudo fallocate -l 16G /swapfile-build
           sudo chmod 600 /swapfile-build
           sudo mkswap /swapfile-build
           sudo swapon /swapfile-build
-      - run: nix flake check --impure
+      - run: nix build --impure .#oneuptime-server .#oneuptime-web
+      # Saved before the checks, as compiling takes most of an hour and a failed check would lose it
+      - uses: nix-community/cache-nix-action/save@v7
+        if: steps.cache.outputs.hit-primary-key != 'true'
+        with:
+          primary-key: ${{ steps.cache.outputs.primary-key }}
+          gc-max-store-size: 5G
+      - run: nix flake check --impure --log-lines 2000
   # When nixpkgs or another input is updated that can change the output hash of a package that the devShells depend on
   # we want to be able to test to know that they eval and can actually build a usable shell
   devShell:
