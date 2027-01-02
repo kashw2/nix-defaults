@@ -18,19 +18,15 @@ jobs:
         with:
           ref: main
       - uses: cachix/install-nix-action@v32
-      - id: update
-        run: |
-          echo "from=$(nix eval --raw .#oneuptime-app.version)" >> "$GITHUB_OUTPUT"
-          nix run .#oneuptime-app.updateScript
-          echo "to=$(nix eval --raw .#oneuptime-app.version)" >> "$GITHUB_OUTPUT"
+      - run: nix run .#oneuptime-app.updateScript
       # Does nothing when there is no diff, and updates the open pull request when there already is one
       - id: pr
         uses: peter-evans/create-pull-request@v8
         with:
           branch: chore/update-oneuptime
-          commit-message: "chore(deps): bump oneuptime from `${{ steps.update.outputs.from }}` to `${{ steps.update.outputs.to }}`"
-          title: "chore(deps): bump oneuptime from `${{ steps.update.outputs.from }}` to `${{ steps.update.outputs.to }}`"
-          body: "Release notes: https://github.com/OneUptime/oneuptime/releases/tag/${{ steps.update.outputs.to }}"
+          commit-message: "chore(deps): bump oneuptime to the latest release"
+          title: "chore(deps): bump oneuptime to the latest release"
+          body: "Release notes: https://github.com/OneUptime/oneuptime/releases"
           labels: dependencies
           delete-branch: true
       # GitHub does not run pull_request workflows for pull requests opened with GITHUB_TOKEN
