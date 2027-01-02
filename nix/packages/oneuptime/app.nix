@@ -143,6 +143,62 @@
           runHook postInstall
         '';
 
+        # Updates every OneUptime package, as they share one version.
+        passthru.updateScript = pkgs.writeShellApplication {
+          name = "oneuptime-update";
+          runtimeInputs = pkgs.stdenv.initialPath ++ [
+            pkgs.curl
+            pkgs.git
+          ];
+          text = ''
+            export NIX_CONFIG="extra-experimental-features = nix-command flakes"
+            die() {
+              echo "oneuptime-update: $*" >&2
+              exit 1
+            }
+
+            cd "$(git rev-parse --show-toplevel)"
+            lib=nix/libs/oneuptime.nix
+            packages=(nix/packages/oneuptime/*.nix)
+            git diff --quiet -- "$lib" "''${packages[@]}" || die "commit or stage your OneUptime changes first"
+
+            latest=https://github.com/OneUptime/oneuptime/releases/latest
+            version=$(basename "$(curl -fsSLo /dev/null -w '%{url_effective}' "$latest")")
+            [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || die "could not look up the latest release"
+            if grep -qF "version = \"$version\";" "$lib"; then
+              echo "OneUptime is already at $version, the latest release." >&2
+              exit
+            fi
+
+            # Any failure puts every file back, so a half-finished update is never left behind.
+            trap 'git restore -- "$lib" "''${packages[@]}"' EXIT
+
+            # Nix reuses a store path that matches a hash even when the version has moved on, so a
+            # stale hash can pass unnoticed. Give each one a unique placeholder instead, and swap in
+            # what Nix reports for it.
+            sri='sha256-[A-Za-z0-9+/]{43}='
+            refresh() {
+              gawk -i inplace -v sri="$sri" '{ sub(sri, sprintf("sha256-%042d0=", ++n)) } 1' "''${files[@]}"
+              log=$(nix build --no-link --keep-going "$@" 2>&1 | tee >(cat >&2)) || true
+              sed -i -f <(sed -nE "/specified:/{N;s~.*($sri).*($sri).*~s#\1#\2#~p}" <<< "$log") "''${files[@]}"
+              ! grep -nE 'sha256-0{30}' "''${files[@]}" >&2 || die "Nix reported no hash for the lines above"
+            }
+
+            sed -i -E "s/^( *version = )\"[^\"]*\";/\1\"$version\";/" "$lib"
+            files=("$lib")
+            refresh .#oneuptime-app.src
+
+            mapfile -t files < <(grep -lE "$sri" "''${packages[@]}")
+            targets=("''${files[@]##*/}")
+            targets=("''${targets[@]/#/.#oneuptime-}")
+            refresh "''${targets[@]%.nix}"
+
+            trap - EXIT
+            echo "OneUptime is at $version. Review with git diff." >&2
+          '';
+          meta.description = "Update OneUptime to its latest release, with every hash that follows from it";
+        };
+
         meta = (config.flake.lib.oneuptime pkgs).meta // {
           description = "OneUptime app monolith — dashboard, API, workers and telemetry ingestion";
           mainProgram = "oneuptime-app";
