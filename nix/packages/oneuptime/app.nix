@@ -26,6 +26,9 @@
           ./patches/default-api-key.patch
           # Signs a local browser in as ONEUPTIME_AUTO_LOGIN_EMAIL, when that is set.
           ./patches/auto-login.patch
+          # Lets requests from this machine do anything without signing in, when
+          # ONEUPTIME_ALLOW_LOCAL_ACCESS is set.
+          ./patches/local-access.patch
           # Adds the loopback allowance to the guard that the next patch turns on.
           ./patches/loopback-monitors.patch
           # Lets Data Observability read a database on this machine, when

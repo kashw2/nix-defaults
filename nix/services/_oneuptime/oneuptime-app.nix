@@ -45,7 +45,7 @@
     disableAuth = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Take telemetry sent without a known ingestion key, and sign browsers on this machine in as the admin. For local development only.";
+      description = "Need no login or key for anything on this machine: the UI, the API, MCP and telemetry. Other websites open in a browser here are still refused the API. For local development only.";
     };
 
     allowLoopbackDatabases = lib.mkOption {
@@ -82,6 +82,7 @@
       // lib.optionalAttrs config.disableAuth {
         ONEUPTIME_DEFAULT_INGESTION_KEY = config.telemetryIngestionKey;
         ONEUPTIME_AUTO_LOGIN_EMAIL = config.admin.email;
+        ONEUPTIME_ALLOW_LOCAL_ACCESS = "true";
       }
       // lib.optionalAttrs config.allowLoopbackDatabases {
         DATA_OBSERVABILITY_ALLOW_LOOPBACK_DATABASES = "true";

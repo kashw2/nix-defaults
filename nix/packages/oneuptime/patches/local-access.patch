@@ -1,0 +1,259 @@
+diff --git a/packages/App/FeatureSet/MCP/OAuth/RequestGate.ts b/packages/App/FeatureSet/MCP/OAuth/RequestGate.ts
+index 9e8879a..7eab704 100644
+--- a/packages/App/FeatureSet/MCP/OAuth/RequestGate.ts
++++ b/packages/App/FeatureSet/MCP/OAuth/RequestGate.ts
+@@ -49,6 +49,7 @@ import McpCredentialUtil, {
+ import { McpToolInfo } from "../Types/McpTypes";
+ import OneUptimeOperation from "../Types/OneUptimeOperation";
+ import { ExpressRequest } from "Common/Server/Utils/Express";
++import LocalAccess from "Common/Server/Utils/LocalAccess";
+ import McpOAuthConfig from "Common/Server/Utils/Mcp/McpOAuthConfig";
+ import McpOAuthSecret from "Common/Server/Utils/Mcp/McpOAuthSecret";
+ 
+@@ -133,6 +134,13 @@ export default class RequestGate {
+     const authorization: unknown = req.headers[AUTHORIZATION_HEADER];
+ 
+     if (typeof authorization !== "string" || !authorization) {
++      const defaultKey: string | undefined =
++        process.env["ONEUPTIME_DEFAULT_API_KEY"];
++
++      if (defaultKey && LocalAccess.isAllowed(req)) {
++        return { credential: McpCredentialUtil.fromApiKey(defaultKey) };
++      }
++
+       return { credential: McpCredentialUtil.none() };
+     }
+ 
+diff --git a/packages/Common/Server/Middleware/MasterAdminAuthorization.ts b/packages/Common/Server/Middleware/MasterAdminAuthorization.ts
+index a72d4e8..225ad7d 100644
+--- a/packages/Common/Server/Middleware/MasterAdminAuthorization.ts
++++ b/packages/Common/Server/Middleware/MasterAdminAuthorization.ts
+@@ -1,5 +1,6 @@
+ import UserMiddleware, { RequestSession } from "./UserAuthorization";
+ import ProjectMiddleware from "./ProjectAuthorization";
++import LocalAccess from "../Utils/LocalAccess";
+ import Response from "../Utils/Response";
+ import {
+   ExpressRequest,
+@@ -80,6 +81,11 @@ export default class MasterAdminAuthorization {
+       return;
+     }
+ 
++    if (requestSession.kind !== "user" && LocalAccess.isAllowed(req)) {
++      next();
++      return;
++    }
++
+     /*
+      * No token and an undecodable one are both 401, not 422: the access-token
+      * cookie expires with the JWT inside it, so an Admin Dashboard tab left
+diff --git a/packages/Common/Server/Middleware/ProjectAuthorization.ts b/packages/Common/Server/Middleware/ProjectAuthorization.ts
+index cfc1754..ed0880b 100644
+--- a/packages/Common/Server/Middleware/ProjectAuthorization.ts
++++ b/packages/Common/Server/Middleware/ProjectAuthorization.ts
+@@ -13,11 +13,13 @@ import Dictionary from "../../Types/Dictionary";
+ import BadDataException from "../../Types/Exception/BadDataException";
+ import ProjectBlockedException from "../../Types/Exception/ProjectBlockedException";
+ import ObjectID from "../../Types/ObjectID";
++import JSONWebTokenData from "../../Types/JsonWebTokenData";
+ import { UserTenantAccessPermission } from "../../Types/Permission";
+ import UserType from "../../Types/UserType";
+ import GlobalConfig from "../../Models/DatabaseModels/GlobalConfig";
+ import User from "../../Models/DatabaseModels/User";
+ import APIKeyAccessPermission from "../Utils/APIKey/AccessPermission";
++import LocalAccess from "../Utils/LocalAccess";
+ import MasterApiKey from "../Utils/MasterApiKey";
+ import RehashOnUse, {
+   RehashedCredential,
+@@ -343,6 +345,53 @@ export default class ProjectMiddleware {
+     return false;
+   }
+ 
++  /*
++   * The master admin's session, for a local request that may act as them. Null
++   * when it may not, or carries a key that works.
++   */
++  @CaptureSpan()
++  public static async getLocalSession(
++    req: ExpressRequest,
++  ): Promise<JSONWebTokenData | null> {
++    if (!LocalAccess.isAllowed(req)) {
++      return null;
++    }
++
++    const apiKey: ObjectID | null = ProjectMiddleware.getApiKey(req);
++
++    if (
++      apiKey &&
++      ((await ApiKeyService.findApiKey(apiKey)) ||
++        (await ProjectMiddleware.isMasterApiKey(apiKey)))
++    ) {
++      return null;
++    }
++
++    const user: User | null = await ProjectMiddleware.getMasterAdminUser();
++
++    return user
++      ? {
++          userId: user.id!,
++          isMasterAdmin: true,
++          email: user.email!,
++          name: user.name!,
++          isGlobalLogin: true,
++        }
++      : null;
++  }
++
++  // The project a local request that names none is for: the default key's.
++  @CaptureSpan()
++  public static async getLocalProjectId(): Promise<ObjectID | null> {
++    const defaultKey: string | undefined =
++      process.env["ONEUPTIME_DEFAULT_API_KEY"];
++
++    return defaultKey
++      ? (await ApiKeyService.findApiKey(new ObjectID(defaultKey)))?.projectId ||
++          null
++      : null;
++  }
++
+   @CaptureSpan()
+   public static async isValidProjectIdAndApiKeyMiddleware(
+     req: ExpressRequest,
+diff --git a/packages/Common/Server/Middleware/UserAuthorization.ts b/packages/Common/Server/Middleware/UserAuthorization.ts
+index ebae15c..0c0675e 100644
+--- a/packages/Common/Server/Middleware/UserAuthorization.ts
++++ b/packages/Common/Server/Middleware/UserAuthorization.ts
+@@ -14,6 +14,7 @@ import {
+ } from "../Utils/Express";
+ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+ import JSONWebToken from "../Utils/JsonWebToken";
++import LocalAccess from "../Utils/LocalAccess";
+ import logger, { getLogAttributesFromRequest } from "../Utils/Logger";
+ import Response from "../Utils/Response";
+ import McpDelegationAuthorization from "./McpDelegationAuthorization";
+@@ -1147,8 +1148,24 @@ export default class UserMiddleware {
+       return await McpDelegationAuthorization.authorize(req, res, next);
+     }
+ 
+-    const tenantId: ObjectID | null = ProjectMiddleware.getProjectId(req);
++    let tenantId: ObjectID | null = ProjectMiddleware.getProjectId(req);
+     const oneuptimeRequest: OneUptimeRequest = req as OneUptimeRequest;
++    let localSession: JSONWebTokenData | null = null;
++
++    try {
++      if (
++        LocalAccess.isAllowed(req) &&
++        (await UserMiddleware.readRequestSession(req)).kind !== "user"
++      ) {
++        localSession = await ProjectMiddleware.getLocalSession(req);
++      }
++
++      if (localSession && !tenantId && !MultiTenantQuery.isRequested(req)) {
++        tenantId = await ProjectMiddleware.getLocalProjectId();
++      }
++    } catch (err) {
++      return Response.sendErrorResponse(req, res, err as Exception);
++    }
+ 
+     /*
+      * In the project the request names, or across the caller's projects -
+@@ -1174,7 +1191,7 @@ export default class UserMiddleware {
+       void ProjectService.updateLastActive(tenantId);
+     }
+ 
+-    if (ProjectMiddleware.hasApiKey(req)) {
++    if (!localSession && ProjectMiddleware.hasApiKey(req)) {
+       return await ProjectMiddleware.isValidProjectIdAndApiKeyMiddleware(
+         req,
+         res,
+@@ -1186,7 +1203,9 @@ export default class UserMiddleware {
+     let requestSession: RequestSession;
+ 
+     try {
+-      requestSession = await UserMiddleware.readRequestSession(req);
++      requestSession = localSession
++        ? { kind: "user", session: localSession }
++        : await UserMiddleware.readRequestSession(req);
+     } catch (err) {
+       return Response.sendErrorResponse(req, res, err as Exception);
+     }
+diff --git a/packages/Common/Server/Utils/LocalAccess.ts b/packages/Common/Server/Utils/LocalAccess.ts
+new file mode 100644
+index 0000000..5b96b67
+--- /dev/null
++++ b/packages/Common/Server/Utils/LocalAccess.ts
+@@ -0,0 +1,56 @@
++import { ExpressRequest } from "./Express";
++
++const LOOPBACK_ADDRESSES: Array<string> = [
++  "127.0.0.1",
++  "::1",
++  "::ffff:127.0.0.1",
++];
++const LOOPBACK_HOSTS: Array<string> = ["localhost", "127.0.0.1", "[::1]"];
++
++/*
++ * Whether a request may do anything without signing in, which
++ * ONEUPTIME_ALLOW_LOCAL_ACCESS turns on for local development.
++ */
++export default class LocalAccess {
++  public static isEnabled(): boolean {
++    return process.env["ONEUPTIME_ALLOW_LOCAL_ACCESS"] === "true";
++  }
++
++  public static isAllowed(req: ExpressRequest): boolean {
++    // The ingress only listens on loopback, so what it passes on is local too.
++    if (
++      !LocalAccess.isEnabled() ||
++      !LOOPBACK_ADDRESSES.includes(req.socket?.remoteAddress || "") ||
++      !LocalAccess.isLoopbackUrl(`http://${req.headers.host || ""}`)
++    ) {
++      return false;
++    }
++
++    const site: string | undefined = req.headers["sec-fetch-site"] as
++      | string
++      | undefined;
++
++    // OneUptime's own pages sign in by themselves, and need the 401 that renews it.
++    if (site === "same-origin") {
++      return false;
++    }
++
++    /*
++     * CORS lets every website call this server, so a browser here could be
++     * sending this for any page it has open: only local pages may.
++     */
++    if (req.headers.origin) {
++      return LocalAccess.isLoopbackUrl(req.headers.origin);
++    }
++
++    return !site || site === "none";
++  }
++
++  private static isLoopbackUrl(url: string): boolean {
++    try {
++      return LOOPBACK_HOSTS.includes(new URL(url).hostname);
++    } catch {
++      return false;
++    }
++  }
++}
+diff --git a/packages/Common/Server/Utils/Reauthentication/Reauthentication.ts b/packages/Common/Server/Utils/Reauthentication/Reauthentication.ts
+index 824087b..03fc5e0 100644
+--- a/packages/Common/Server/Utils/Reauthentication/Reauthentication.ts
++++ b/packages/Common/Server/Utils/Reauthentication/Reauthentication.ts
+@@ -1,3 +1,4 @@
++import LocalAccess from "../LocalAccess";
+ import Redis, { ClientType } from "../../Infrastructure/Redis";
+ import IdentityRateLimit, {
+   IdentityRateLimitBucket,
+@@ -455,7 +456,7 @@ export default class Reauthentication {
+     props: DatabaseCommonInteractionProps,
+     purpose: ReauthenticationPurpose = ReauthenticationPurpose.OwnSignIn,
+   ): Promise<void> {
+-    if (props.isRoot) {
++    if (props.isRoot || LocalAccess.isEnabled()) {
+       return;
+     }
+ 
