@@ -154,8 +154,12 @@
             git diff --quiet -- "$lib" "''${packages[@]}" || die "commit or stage your OneUptime changes first"
 
             latest=https://github.com/OneUptime/oneuptime/releases/latest
-            version=''${1:-$(basename "$(curl -fsSLo /dev/null -w '%{url_effective}' "$latest")")}
-            [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || die "'$version' is not a version"
+            version=$(basename "$(curl -fsSLo /dev/null -w '%{url_effective}' "$latest")")
+            [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || die "could not look up the latest release"
+            if grep -qF "version = \"$version\";" "$lib"; then
+              echo "OneUptime is already at $version, the latest release." >&2
+              exit
+            fi
 
             # Any failure puts every file back, so a half-finished update is never left behind.
             tmp=$(mktemp -d)
@@ -191,7 +195,7 @@
             trap 'rm -rf "$tmp"' EXIT
             echo "OneUptime is at $version. Review with git diff." >&2
           '';
-          meta.description = "Update OneUptime's version and every hash that follows from it";
+          meta.description = "Update OneUptime to its latest release, with every hash that follows from it";
         };
 
         meta = (config.flake.lib.oneuptime pkgs).meta // {
