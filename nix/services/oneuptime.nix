@@ -18,7 +18,6 @@
         (inputs.services-flake.lib.multiService ./_oneuptime/oneuptime-runner.nix)
         (inputs.services-flake.lib.multiService ./_oneuptime/oneuptime-probe.nix)
         (import ./_oneuptime/provisioning.nix self)
-        (import ./_oneuptime/monitor-probe.nix self)
       ];
 
       services.clickhouse."database:clickhouse" = {
@@ -116,7 +115,8 @@
       };
 
       services.oneuptime-app."oneuptime:app" = with config.services.oneuptime-app."oneuptime:app"; {
-        package = self.packages.${pkgs.stdenv.hostPlatform.system}.oneuptime-app;
+        package = self.packages.${pkgs.stdenv.hostPlatform.system}.oneuptime-server;
+        webPackage = self.packages.${pkgs.stdenv.hostPlatform.system}.oneuptime-web;
         enable = true;
 
         admin = {
@@ -131,7 +131,6 @@
           NODE_ENV = "production";
 
           ONEUPTIME_SECRET = "oneuptime-secret";
-          ONEUPTIME_SETUP_TOKEN = "oneuptime-local-dev-setup";
           ENCRYPTION_SECRET = "oneuptime-encryption";
           REGISTER_PROBE_KEY = "oneuptime-register-probe";
           GLOBAL_RUNNER_KEY = "oneuptime-global-runner";
@@ -184,7 +183,7 @@
         with extraEnvironment;
         {
           enable = true;
-          package = self.packages.${pkgs.stdenv.hostPlatform.system}.oneuptime-runner;
+          package = self.packages.${pkgs.stdenv.hostPlatform.system}.oneuptime-server;
           oneuptimeUrl = "${HTTP_PROTOCOL}://${listenAddress}:${APP_PORT}";
           extraEnvironment = {
             # The id OneUptime gives the global runner it creates for GLOBAL_RUNNER_KEY.
@@ -199,25 +198,53 @@
         with extraEnvironment;
         {
           enable = true;
-          package = self.packages.${pkgs.stdenv.hostPlatform.system}.oneuptime-probe;
+          package = self.packages.${pkgs.stdenv.hostPlatform.system}.oneuptime-server;
           oneuptimeUrl = "${HTTP_PROTOCOL}://${listenAddress}:${APP_PORT}";
           extraEnvironment.REGISTER_PROBE_KEY = REGISTER_PROBE_KEY;
         };
 
-      services.nginx."proxies:nginx" =
-        with config.services.nginx."proxies:nginx";
-        with self.packages.${pkgs.stdenv.hostPlatform.system};
-        {
-          port = oneuptime-ingress.passthru.port;
+      services.nginx."proxies:nginx" = {
+        port = 7849;
+        eventsConfig = "worker_connections 16384;";
 
-          eventsConfig = "worker_connections 16384;";
+        # The app answers on every path of upstream's ingress, bar those rewritten here.
+        httpConfig = ''
+          map $http_upgrade $connection_upgrade {
+            default upgrade;
+            "" "";
+          }
 
-          httpConfig = "include ${
-            assert oneuptime-ingress.passthru.dataDir == dataDir;
-            assert oneuptime-ingress.passthru.appPort == config.services.oneuptime-app."oneuptime:app".port;
-            oneuptime-ingress
-          };";
-        };
+          server {
+            listen 127.0.0.1:${toString config.services.nginx."proxies:nginx".port};
+            client_max_body_size 50M;
+
+            rewrite ^/(file|identity|notification|workers)(/.*)?$ /api/$1$2 break;
+            rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
+            rewrite ^/status-page-(sso|oidc)-api/(.*)$ /api/identity/status-page-$1/$2 break;
+            rewrite ^/status-page-identity-api/(.*)$ /api/identity/status-page/$1 break;
+            rewrite ^/public-dashboard-api/(.*)$ /api/dashboard/$1 break;
+            rewrite ^/heartbeat(/.*)?$ /incoming-request$1 break;
+            rewrite ^/fluentd/logs(.*)$ /fluentd/v1/logs$1 break;
+            rewrite ^/l/(.*)$ /api/short-link/redirect-to-shortlink/$1 break;
+            rewrite ^/sitemap-(docs|reference)\.xml$ /$1/sitemap.xml break;
+
+            location / {
+              proxy_pass http://${config.services.oneuptime-app."oneuptime:app".listenAddress}:${
+                toString config.services.oneuptime-app."oneuptime:app".port
+              };
+              proxy_http_version 1.1;
+              proxy_buffering off;
+              proxy_read_timeout 300s;
+              proxy_set_header Host $host;
+              proxy_set_header X-Real-IP $remote_addr;
+              proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+              proxy_set_header X-Forwarded-Proto $scheme;
+              proxy_set_header Upgrade $http_upgrade;
+              proxy_set_header Connection $connection_upgrade;
+            }
+          }
+        '';
+      };
 
       settings.processes = {
         "proxies:nginx" = {
@@ -320,58 +347,6 @@
             depends_on."oneuptime:app-migrate".condition = "process_completed_successfully";
           };
 
-        "oneuptime:provision" =
-          with config.services.oneuptime-app."oneuptime:app";
-          with extraEnvironment;
-          {
-            inherit namespace;
-            command = pkgs.writeShellApplication {
-              name = "oneuptime-provision";
-              runtimeInputs = [
-                pkgs.curl
-                pkgs.coreutils
-              ];
-              text = ''
-                body=$(mktemp)
-                trap 'rm -f "$body"' EXIT
-
-                rejected=0
-                curl --fail-with-body -w '\n%{http_code}\n' \
-                  -X POST "${HTTP_PROTOCOL}://${listenAddress}:${APP_PORT}/api/identity/signup" \
-                  -H 'Content-Type: application/json' \
-                  --data ${
-                    lib.escapeShellArg (
-                      builtins.toJSON {
-                        data = {
-                          name = {
-                            _type = "Name";
-                            value = admin.name;
-                          };
-                          email = {
-                            _type = "Email";
-                            value = admin.email;
-                          };
-                          password = {
-                            _type = "HashedString";
-                            value = admin.password;
-                          };
-                        };
-                        # Only a sign-up that holds it may create the first account.
-                        miscDataProps.setupToken = ONEUPTIME_SETUP_TOKEN;
-                      }
-                    )
-                  } | tee "$body" || rejected=1
-
-                if [ "$rejected" -eq 0 ]; then
-                  grep -qF '"value":"${admin.email}"' "$body"
-                else
-                  grep -qF 'An account with ${admin.email} already exists.' "$body"
-                fi
-              '';
-            };
-            depends_on."oneuptime:app".condition = "process_healthy";
-          };
-
         "oneuptime:api-key-test" = with config.services.oneuptime-app."oneuptime:app"; {
           inherit namespace;
           command = pkgs.writeShellApplication {
@@ -445,10 +420,10 @@
           };
         };
 
-        "oneuptime:provision-test" = with config.services.oneuptime-app."oneuptime:app"; {
+        "oneuptime:login-test" = with config.services.oneuptime-app."oneuptime:app"; {
           inherit namespace;
           command = pkgs.writeShellApplication {
-            name = "oneuptime-provision-test";
+            name = "oneuptime-login-test";
             runtimeInputs = [
               pkgs.curl
               pkgs.coreutils
@@ -483,7 +458,7 @@
             '';
           };
           depends_on = {
-            "oneuptime:provision".condition = "process_completed_successfully";
+            "oneuptime:app".condition = "process_healthy";
             "proxies:nginx".condition = "process_healthy";
           };
         };
@@ -503,6 +478,26 @@
           oneuptime.provisioning = {
             monitor.sources = [ ./_oneuptime/monitor.json ];
             dashboard.sources = [ ./_oneuptime/dashboard.json ];
+          };
+
+          settings.processes."oneuptime:monitor-probe-test" = {
+            command = pkgs.writeShellApplication {
+              name = "oneuptime-monitor-probe-test";
+              runtimeInputs = [
+                pkgs.curl
+                pkgs.jq
+              ];
+              text = ''
+                curl -fsS -X POST http://127.0.0.1:7849/api/monitor-probe/get-list \
+                  -H 'Content-Type: application/json' \
+                  --data '{"query":{},"select":{"_id":true},"limit":1,"skip":0}' \
+                  | jq -e '.data | length == 1'
+              '';
+            };
+            depends_on = {
+              "oneuptime:provisioning".condition = "process_completed_successfully";
+              "proxies:nginx".condition = "process_healthy";
+            };
           };
         }
         ./_test.nix

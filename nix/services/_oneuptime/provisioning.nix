@@ -136,7 +136,16 @@ self:
           )}";
         };
 
-        depends_on."oneuptime:provision".condition = "process_completed_successfully";
+        # A new monitor gets the probes that have registered by then.
+        depends_on =
+          lib.genAttrs
+            (
+              [ "oneuptime:app" ]
+              ++ lib.attrNames (lib.filterAttrs (_: probe: probe.enable) config.services.oneuptime-probe)
+            )
+            (_: {
+              condition = "process_healthy";
+            });
         availability.restart = "exit_on_failure";
       };
 

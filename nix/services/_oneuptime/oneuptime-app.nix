@@ -11,6 +11,11 @@
       description = "Package to run.";
     };
 
+    webPackage = lib.mkOption {
+      type = lib.types.package;
+      description = "Package with the files the app serves.";
+    };
+
     listenAddress = lib.mkOption {
       type = lib.types.str;
       default = "127.0.0.1";
@@ -63,7 +68,13 @@
 
   config.outputs.settings.processes = {
     "${name}-migrate" = {
-      environment = config.extraEnvironment;
+      # It also creates the admin, on a server without accounts.
+      environment = {
+        ONEUPTIME_FIRST_ADMIN_NAME = config.admin.name;
+        ONEUPTIME_FIRST_ADMIN_EMAIL = config.admin.email;
+        ONEUPTIME_FIRST_ADMIN_PASSWORD = config.admin.password;
+      }
+      // config.extraEnvironment;
 
       command = "${lib.getExe config.package} migrate";
 
@@ -73,6 +84,7 @@
     "${name}" = {
       environment = {
         PORT = toString config.port;
+        ONEUPTIME_FILES_ROOT = "${config.webPackage}";
         ONEUPTIME_DEFAULT_API_KEY = config.apiKey;
         # Telemetry ClickHouse has yet to store. Its default is one directory in /tmp, where
         # another stack on this machine takes over what a stopped one left.
