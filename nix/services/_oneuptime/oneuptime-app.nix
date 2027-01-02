@@ -45,7 +45,7 @@
     disableAuth = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Need no login or key for anything on this machine: the UI, the API, MCP and telemetry. Other websites open in a browser here are still refused the API. For local development only.";
+      description = "Need no login or key from this machine. For local development only.";
     };
 
     allowLoopbackDatabases = lib.mkOption {

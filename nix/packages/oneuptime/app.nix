@@ -20,14 +20,11 @@
         patches = [
           # The exceptions views only read Services by id, so RUM applications had no name.
           ./patches/rum-application-names.patch
-          # Takes telemetry with no known key as ONEUPTIME_DEFAULT_INGESTION_KEY, when that is set.
-          ./patches/default-ingestion-key.patch
-          # Makes the API key named Default with ONEUPTIME_DEFAULT_API_KEY as its key, when that is set.
-          ./patches/default-api-key.patch
-          # Signs a local browser in as ONEUPTIME_AUTO_LOGIN_EMAIL, when that is set.
-          ./patches/auto-login.patch
-          # Lets requests from this machine do anything without signing in, when
-          # ONEUPTIME_ALLOW_LOCAL_ACCESS is set.
+          # Local development without a login or key. Each part is off until its variable is set:
+          # - ONEUPTIME_DEFAULT_INGESTION_KEY takes telemetry with no known key as sent with this one.
+          # - ONEUPTIME_DEFAULT_API_KEY is the key given to the API key named Default.
+          # - ONEUPTIME_AUTO_LOGIN_EMAIL signs a browser on this machine in as this account.
+          # - ONEUPTIME_ALLOW_LOCAL_ACCESS lets requests from this machine do anything.
           ./patches/local-access.patch
           # Adds the loopback allowance to the guard that the next patch turns on.
           ./patches/loopback-monitors.patch

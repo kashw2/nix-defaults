@@ -1,3 +1,114 @@
+diff --git a/packages/App/FeatureSet/Accounts/src/Pages/Login.tsx b/packages/App/FeatureSet/Accounts/src/Pages/Login.tsx
+index 0cb75bc..129f64b 100644
+--- a/packages/App/FeatureSet/Accounts/src/Pages/Login.tsx
++++ b/packages/App/FeatureSet/Accounts/src/Pages/Login.tsx
+@@ -34,6 +34,7 @@ import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
+ import Captcha from "Common/UI/Components/Captcha/LazyCaptcha";
+ import {
+   DASHBOARD_URL,
++  IDENTITY_URL,
+   CAPTCHA_ENABLED,
+   CAPTCHA_SITE_KEY,
+   GoogleSignInClientId,
+@@ -294,6 +295,24 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
+     React.useState<boolean>(false);
+   const [magicLinkError, setMagicLinkError] = React.useState<string>("");
+ 
++  // Signs in without the form where the server has automatic sign-in on.
++  React.useEffect(() => {
++    if (UserUtil.isLoggedIn()) {
++      return;
++    }
++
++    API.post<JSONObject>({
++      url: URL.fromURL(IDENTITY_URL).addRoute("/auto-login"),
++      data: {},
++    })
++      .then((result: HTTPResponse<JSONObject> | HTTPErrorResponse) => {
++        if (!(result instanceof HTTPErrorResponse)) {
++          LoginUtil.login({ user: result.data });
++        }
++      })
++      .catch(() => {});
++  }, []);
++
+   /*
+    * A server that says it takes no sign-in links - turned off by a master
+    * admin. Only when it said so: an answer that could not be read leaves the
+diff --git a/packages/App/FeatureSet/Identity/API/Authentication.ts b/packages/App/FeatureSet/Identity/API/Authentication.ts
+index eef80c6..a4e23db 100644
+--- a/packages/App/FeatureSet/Identity/API/Authentication.ts
++++ b/packages/App/FeatureSet/Identity/API/Authentication.ts
+@@ -173,6 +173,7 @@ import Express, {
+   headerValueToString,
+ } from "Common/Server/Utils/Express";
+ import CaptchaUtil from "Common/Server/Utils/Captcha";
++import LocalAccess from "Common/Server/Utils/LocalAccess";
+ import logger, {
+   getLogAttributesFromRequest,
+   type RequestLike,
+@@ -5928,4 +5929,61 @@ const login: LoginFunction = async (options: {
+   }
+ };
+ 
++// Signs a browser on this machine in as ONEUPTIME_AUTO_LOGIN_EMAIL, when that is set.
++router.post(
++  "/auto-login",
++  async (
++    req: ExpressRequest,
++    res: ExpressResponse,
++    next: NextFunction,
++  ): Promise<void> => {
++    try {
++      const email: string | undefined =
++        process.env["ONEUPTIME_AUTO_LOGIN_EMAIL"];
++
++      if (!email || !LocalAccess.isLocal(req)) {
++        throw new BadDataException("Automatic sign-in is off.");
++      }
++
++      const user: User | null = await UserService.findOneBy({
++        query: { email: new Email(email) },
++        select: {
++          _id: true,
++          name: true,
++          email: true,
++          isMasterAdmin: true,
++          isBlocked: true,
++          profilePictureId: true,
++          timezone: true,
++          clockFormat: true,
++        },
++        props: { isRoot: true },
++      });
++
++      if (!user?.id || user.isBlocked) {
++        throw new BadDataException("The automatic sign-in account is missing.");
++      }
++
++      await AccessTokenService.refreshUserAllPermissions(user.id);
++      await finalizeUserLogin({
++        req,
++        res,
++        user,
++        isGlobalLogin: true,
++        signIn: { method: SignInMethod.Password },
++      });
++
++      // The session is in the cookies alone, so another site cannot read it.
++      return Response.sendEntityResponse(
++        req,
++        res,
++        UserResponse.toResponseUser(user),
++        User,
++      );
++    } catch (err) {
++      return next(err);
++    }
++  },
++);
++
+ export default router;
 diff --git a/packages/App/FeatureSet/MCP/OAuth/RequestGate.ts b/packages/App/FeatureSet/MCP/OAuth/RequestGate.ts
 index 9e8879a..7eab704 100644
 --- a/packages/App/FeatureSet/MCP/OAuth/RequestGate.ts
@@ -24,6 +135,30 @@ index 9e8879a..7eab704 100644
        return { credential: McpCredentialUtil.none() };
      }
  
+diff --git a/packages/App/FeatureSet/Telemetry/GrpcServer.ts b/packages/App/FeatureSet/Telemetry/GrpcServer.ts
+index 598f730..bfa04ee 100644
+--- a/packages/App/FeatureSet/Telemetry/GrpcServer.ts
++++ b/packages/App/FeatureSet/Telemetry/GrpcServer.ts
+@@ -353,6 +353,10 @@ export async function authenticateGrpcRequestWithPolicy(
+     oneuptimeToken = ingestionKeyValues[0]?.toString();
+   }
+ 
++  if (!oneuptimeToken) {
++    oneuptimeToken = process.env["ONEUPTIME_DEFAULT_INGESTION_KEY"];
++  }
++
+   if (!oneuptimeToken) {
+     /*
+      * At debug, and counted, as the HTTP ingest middleware does (#10703):
+@@ -393,7 +397,7 @@ export async function authenticateGrpcRequestWithPolicy(
+    * resolves fine, and the refusal below is what turns it away.
+    */
+   const policy: TelemetryIngestionKeyPolicy | null =
+-    await TelemetryIngestionKeyService.getPolicyFromSecretKey(oneuptimeToken);
++    await TelemetryIngestionKeyService.getPolicyFromSecretKeyOrDefault(oneuptimeToken);
+ 
+   if (!policy) {
+     /*
 diff --git a/packages/Common/Server/Middleware/MasterAdminAuthorization.ts b/packages/Common/Server/Middleware/MasterAdminAuthorization.ts
 index a72d4e8..225ad7d 100644
 --- a/packages/Common/Server/Middleware/MasterAdminAuthorization.ts
@@ -119,6 +254,30 @@ index cfc1754..ed0880b 100644
    @CaptureSpan()
    public static async isValidProjectIdAndApiKeyMiddleware(
      req: ExpressRequest,
+diff --git a/packages/Common/Server/Middleware/TelemetryIngest.ts b/packages/Common/Server/Middleware/TelemetryIngest.ts
+index 62f4bf7..70f477a 100644
+--- a/packages/Common/Server/Middleware/TelemetryIngest.ts
++++ b/packages/Common/Server/Middleware/TelemetryIngest.ts
+@@ -583,6 +583,10 @@ export default class TelemetryIngest {
+           | undefined;
+       }
+ 
++      if (!oneuptimeToken) {
++        oneuptimeToken = process.env["ONEUPTIME_DEFAULT_INGESTION_KEY"];
++      }
++
+       if (!oneuptimeToken) {
+         /*
+          * At debug, and counted (#10703): this comes from anyone, before
+@@ -629,7 +633,7 @@ export default class TelemetryIngest {
+        * collapsing into an indistinguishable "invalid token".
+        */
+       const policy: TelemetryIngestionKeyPolicy | null =
+-        await TelemetryIngestionKeyService.getPolicyFromSecretKey(
++        await TelemetryIngestionKeyService.getPolicyFromSecretKeyOrDefault(
+           oneuptimeToken.toString(),
+         );
+ 
 diff --git a/packages/Common/Server/Middleware/UserAuthorization.ts b/packages/Common/Server/Middleware/UserAuthorization.ts
 index ebae15c..0c0675e 100644
 --- a/packages/Common/Server/Middleware/UserAuthorization.ts
@@ -177,12 +336,59 @@ index ebae15c..0c0675e 100644
      } catch (err) {
        return Response.sendErrorResponse(req, res, err as Exception);
      }
+diff --git a/packages/Common/Server/Services/ApiKeyService.ts b/packages/Common/Server/Services/ApiKeyService.ts
+index a5b68f8..c931466 100644
+--- a/packages/Common/Server/Services/ApiKeyService.ts
++++ b/packages/Common/Server/Services/ApiKeyService.ts
+@@ -184,7 +184,14 @@ export class Service extends DatabaseService<Model> {
+   protected override async onBeforeCreate(
+     createBy: CreateBy<Model>,
+   ): Promise<OnCreate<Model>> {
+-    const apiKey: string = HashedApiKey.generate();
++    const defaultKey: string | undefined =
++      process.env["ONEUPTIME_DEFAULT_API_KEY"];
++    const apiKey: string =
++      defaultKey &&
++      createBy.data.name === "Default" &&
++      !(await this.findLiveKeyByHash(HashedApiKey.hash(defaultKey)))
++        ? defaultKey
++        : HashedApiKey.generate();
+ 
+     createBy.data.apiKey = new HashedString(HashedApiKey.hash(apiKey), true);
+     createBy.data.apiKeyHint = HashedApiKey.getHint(apiKey);
+diff --git a/packages/Common/Server/Services/TelemetryIngestionKeyService.ts b/packages/Common/Server/Services/TelemetryIngestionKeyService.ts
+index 948c0bc..61a077d 100644
+--- a/packages/Common/Server/Services/TelemetryIngestionKeyService.ts
++++ b/packages/Common/Server/Services/TelemetryIngestionKeyService.ts
+@@ -983,6 +983,22 @@ export class Service extends DatabaseService<Model> {
+    * indistinguishable in every one of those call sites - and would change the
+    * behaviour of any caller that has not been updated yet.
+    */
++  @CaptureSpan()
++  public async getPolicyFromSecretKeyOrDefault(
++    secretKey: string,
++  ): Promise<TelemetryIngestionKeyPolicy | null> {
++    const policy: TelemetryIngestionKeyPolicy | null =
++      await this.getPolicyFromSecretKey(secretKey);
++    const defaultKey: string | undefined =
++      process.env["ONEUPTIME_DEFAULT_INGESTION_KEY"];
++
++    if (policy || !defaultKey) {
++      return policy;
++    }
++
++    return await this.getPolicyFromSecretKey(defaultKey);
++  }
++
+   @CaptureSpan()
+   public async getProjectIdFromSecretKey(
+     secretKey: string,
 diff --git a/packages/Common/Server/Utils/LocalAccess.ts b/packages/Common/Server/Utils/LocalAccess.ts
 new file mode 100644
-index 0000000..5b96b67
+index 0000000..471e849
 --- /dev/null
 +++ b/packages/Common/Server/Utils/LocalAccess.ts
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,64 @@
 +import { ExpressRequest } from "./Express";
 +
 +const LOOPBACK_ADDRESSES: Array<string> = [
@@ -202,9 +408,18 @@ index 0000000..5b96b67
 +  }
 +
 +  public static isAllowed(req: ExpressRequest): boolean {
++    // OneUptime's own pages sign in by themselves, and need the 401 that renews it.
++    return (
++      LocalAccess.isEnabled() &&
++      req.headers["sec-fetch-site"] !== "same-origin" &&
++      LocalAccess.isLocal(req)
++    );
++  }
++
++  // Whether a request comes from this machine, and not from another website open on it.
++  public static isLocal(req: ExpressRequest): boolean {
 +    // The ingress only listens on loopback, so what it passes on is local too.
 +    if (
-+      !LocalAccess.isEnabled() ||
 +      !LOOPBACK_ADDRESSES.includes(req.socket?.remoteAddress || "") ||
 +      !LocalAccess.isLoopbackUrl(`http://${req.headers.host || ""}`)
 +    ) {
@@ -215,9 +430,8 @@ index 0000000..5b96b67
 +      | string
 +      | undefined;
 +
-+    // OneUptime's own pages sign in by themselves, and need the 401 that renews it.
 +    if (site === "same-origin") {
-+      return false;
++      return true;
 +    }
 +
 +    /*

@@ -424,6 +424,14 @@
               list project -H 'Origin: https://example.com' | jq -e 'has("data") | not'
               list project -H 'Host: example.com' | jq -e 'has("data") | not'
 
+              auto_login() {
+                curl -sS -X POST "$url/api/identity/auto-login" \
+                  -H 'Content-Type: application/json' "$@" --data '{}'
+              }
+
+              auto_login -H "Origin: $url" -H 'Sec-Fetch-Site: same-origin' | jq -e 'has("_id")'
+              auto_login -H 'Origin: https://example.com' | jq -e 'has("_id") | not'
+
               curl -fsS -X POST "$url/mcp" \
                 -H 'Content-Type: application/json' \
                 -H 'Accept: application/json, text/event-stream' \
