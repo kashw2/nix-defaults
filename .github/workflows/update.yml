@@ -9,12 +9,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      # Checks do not run on pull requests opened with the built-in token
-      - uses: actions/create-github-app-token@v3.4.0
+      # The job's own token wouldn't trigger workflows, so open the pull request as our GitHub App.
+      - uses: actions/create-github-app-token@v3.5.0
         id: app-token
         with:
-          client-id: ${{ vars.APP_CLIENT_ID }}
+          client-id: Iv23li2efcvHlF6qJQ16
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
       - uses: actions/checkout@v7
         with:
           token: ${{ steps.app-token.outputs.token }}
