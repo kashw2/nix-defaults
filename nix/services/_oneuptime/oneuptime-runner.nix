@@ -1,8 +1,7 @@
 import ./workspace.nix {
   defaultPort = 3876;
-
-  environment = name: {
-    ONEUPTIME_RUNNER_NAME = name;
+  command = "oneuptime-runner";
+  environment = _: {
     ONEUPTIME_RUNNER_ENABLE_CODE_FIXES = "false";
   };
 }

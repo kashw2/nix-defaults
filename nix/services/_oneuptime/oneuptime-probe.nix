@@ -7,6 +7,7 @@
   imports = [
     (import ./workspace.nix {
       defaultPort = 3874;
+      command = "oneuptime --role probe";
 
       environment = name: {
         PROBE_KEY = "oneuptime-probe";

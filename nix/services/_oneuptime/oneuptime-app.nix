@@ -11,6 +11,11 @@
       description = "Package to run.";
     };
 
+    webPackage = lib.mkOption {
+      type = lib.types.package;
+      description = "Package with the files the app serves.";
+    };
+
     listenAddress = lib.mkOption {
       type = lib.types.str;
       default = "127.0.0.1";
@@ -63,12 +68,15 @@
 
   config.outputs.settings.processes = {
     "${name}-migrate" = {
+      # It also creates the admin, on a server without accounts.
       environment = {
-        NODE_OPTIONS = "--max-old-space-size=8096 --max-http-header-size=8388608";
+        ONEUPTIME_FIRST_ADMIN_NAME = config.admin.name;
+        ONEUPTIME_FIRST_ADMIN_EMAIL = config.admin.email;
+        ONEUPTIME_FIRST_ADMIN_PASSWORD = config.admin.password;
       }
       // config.extraEnvironment;
 
-      command = "${config.package}/bin/oneuptime-app-migrate";
+      command = "${lib.getExe config.package} migrate";
 
       availability.restart = "exit_on_failure";
     };
@@ -76,8 +84,11 @@
     "${name}" = {
       environment = {
         PORT = toString config.port;
-        NODE_OPTIONS = "--max-old-space-size=8096";
+        ONEUPTIME_FILES_ROOT = "${config.webPackage}";
         ONEUPTIME_DEFAULT_API_KEY = config.apiKey;
+        # Telemetry ClickHouse has yet to store. Its default is one directory in /tmp, where
+        # another stack on this machine takes over what a stopped one left.
+        TELEMETRY_WAL_DIR = "${config.dataDir}/telemetry-wal";
       }
       // lib.optionalAttrs config.disableAuth {
         ONEUPTIME_DEFAULT_INGESTION_KEY = config.telemetryIngestionKey;

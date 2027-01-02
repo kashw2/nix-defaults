@@ -1,13 +1,53 @@
-diff --git a/packages/Common/Server/Utils/DataObservability/DatabaseConnectionGuard.ts b/packages/Common/Server/Utils/DataObservability/DatabaseConnectionGuard.ts
-index f1d8948..a28aca5 100644
---- a/packages/Common/Server/Utils/DataObservability/DatabaseConnectionGuard.ts
-+++ b/packages/Common/Server/Utils/DataObservability/DatabaseConnectionGuard.ts
-@@ -342,6 +342,8 @@ export async function assertDatabaseConnectionAllowed(
-   for (const host of hosts) {
-     await DataSourceEgressGuard.assertHostnameAllowed(host, {
-       targetLabel: "Database",
-+      allowLoopbackAddresses:
-+        process.env["DATA_OBSERVABILITY_ALLOW_LOOPBACK_DATABASES"] === "true",
-     });
-   }
- }
+diff --git a/rust/crates/ou-domain-platform/src/data_observability/collection.rs b/rust/crates/ou-domain-platform/src/data_observability/collection.rs
+index f4dfe3f..6cea252 100644
+--- a/rust/crates/ou-domain-platform/src/data_observability/collection.rs
++++ b/rust/crates/ou-domain-platform/src/data_observability/collection.rs
+@@ -47,7 +47,7 @@ use ou_db_pg::PgService;
+ use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
+ use ou_domain_core::cloud_savings::clouds::Clouds;
+ use ou_http_kit::egress::{check_address, ip_literal};
+-use ou_http_kit::{Hosts, SsrfPolicy};
++use ou_http_kit::{AllowlistEntry, Hosts, SsrfPolicy};
+ use ou_jobs::{EnqueueJob, PgJobQueue};
+ use ou_oracle_reader::OracleSettings;
+ use ou_runtime::job_places::WaitsOutside;
+@@ -273,6 +273,11 @@ pub struct EgressDatabaseHostGuard {
+ 
+ const DATABASE_LABEL: &str = "Database";
+ 
++/// Whether databases on this machine's loopback addresses may be reached, for local development.
++fn allows_loopback_databases() -> bool {
++    std::env::var("DATA_OBSERVABILITY_ALLOW_LOOPBACK_DATABASES").is_ok_and(|value| value == "true")
++}
++
+ #[async_trait]
+ impl DatabaseHostGuard for EgressDatabaseHostGuard {
+     async fn refusal(&self, host: &str) -> Option<String> {
+@@ -285,6 +290,11 @@ impl DatabaseHostGuard for EgressDatabaseHostGuard {
+         }
+         let bare = bare_host(host);
+         let block = self.block_private_addresses;
++        let allows_loopback = allows_loopback_databases();
++        let check_address = |ip: IpAddr, block: bool| {
++            check_address(ip, block)
++                .filter(|_| !(allows_loopback && ip.to_canonical().is_loopback()))
++        };
+         if let Some(ip) = ip_literal(bare) {
+             return match check_address(ip, block) {
+                 Some(blocked) => Err(format!(
+@@ -299,8 +309,15 @@ impl DatabaseHostGuard for EgressDatabaseHostGuard {
+         let unreachable = format!("{DATABASE_LABEL} host {bare} could not be reached.");
+         // A name of the cluster's own or a forbidden one (`localhost`, a metadata service) is
+         // refused before DNS, as every other outbound caller refuses it (`validate_hostname`).
++        // The addresses `localhost` resolves to are still checked below.
++        let allowlist = ["localhost", "*.localhost"]
++            .into_iter()
++            .filter(|_| allows_loopback)
++            .filter_map(AllowlistEntry::parse)
++            .collect();
+         let names = SsrfPolicy {
+             opaque_errors: false,
++            allowlist,
+             ..SsrfPolicy::egress(block)
+         };
+         if let Err(error) = names.validate_hostname(bare) {

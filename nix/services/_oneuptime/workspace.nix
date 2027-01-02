@@ -1,6 +1,7 @@
 {
   defaultPort,
-  environment,
+  command,
+  environment ? _: { },
 }:
 {
   lib,
@@ -42,7 +43,7 @@
     // environment name
     // config.extraEnvironment;
 
-    command = lib.getExe config.package;
+    command = "${config.package}/bin/${command}";
 
     readiness_probe = {
       http_get = {

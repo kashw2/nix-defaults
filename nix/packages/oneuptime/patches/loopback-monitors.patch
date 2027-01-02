@@ -1,70 +1,118 @@
-diff --git a/packages/Common/Server/Utils/DataSource/EgressGuard.ts b/packages/Common/Server/Utils/DataSource/EgressGuard.ts
-index 04f9370..de3614f 100644
---- a/packages/Common/Server/Utils/DataSource/EgressGuard.ts
-+++ b/packages/Common/Server/Utils/DataSource/EgressGuard.ts
-@@ -93,6 +93,8 @@ export interface EgressGuardOptions {
-    * switch says so (probe private-network monitors).
-    */
-   blockPrivateAddresses?: boolean | undefined;
-+  // Permits loopback only: every other always-blocked range stays refused.
-+  allowLoopbackAddresses?: boolean | undefined;
-   // Test seam for DNS. Undefined ⇒ dns.promises.lookup with a timeout.
-   resolveFunction?: EgressResolveFunction | undefined;
-   /*
-@@ -875,13 +877,23 @@ export default class DataSourceEgressGuard {
-     }
+diff --git a/rust/crates/ou-probe/src/config.rs b/rust/crates/ou-probe/src/config.rs
+index 1bd8cc1..81d680a 100644
+--- a/rust/crates/ou-probe/src/config.rs
++++ b/rust/crates/ou-probe/src/config.rs
+@@ -214,6 +214,9 @@ pub struct ProbeConfig {
+     pub allow_private_network_monitors: bool,
+     /// Why it is so, for the probe's log.
+     pub(crate) private_network: PrivateNetworkPolicy,
++    /// Whether Website, API and External Status Page monitors may reach this machine's loopback
++    /// addresses (`PROBE_ALLOW_LOOPBACK_MONITORS`, default `false`).
++    pub allow_loopback_monitors: bool,
+     /// Whether the probe runs on OneUptime's cloud (`BILLING_ENABLED`): there a failed check
+     /// first asks well-known sites whether the probe itself is online.
+     pub billing_enabled: bool,
+@@ -1079,6 +1082,9 @@ impl ProbeConfig {
+             billing_enabled,
+         );
  
-     const family: number = net.isIP(address);
-+    let verdict: AddressVerdict = {
-+      blocked: true,
-+      reason: "not a valid IP address",
-+    };
-     if (family === 4) {
--      return this.checkIpv4(address, blockPrivateAddresses);
-+      verdict = this.checkIpv4(address, blockPrivateAddresses);
++        let allow_loopback_monitors =
++            env.parse_switch("PROBE_ALLOW_LOOPBACK_MONITORS", false, true, &mut warnings);
++
+         let max_concurrent_traceroutes = usize::try_from(env.parse_int(
+             "PROBE_MAX_CONCURRENT_TRACEROUTES",
+             8,
+@@ -1177,6 +1183,7 @@ impl ProbeConfig {
+             monitor_retry_limit,
+             allow_private_network_monitors: private_network.is_allowed,
+             private_network,
++            allow_loopback_monitors,
+             billing_enabled,
+             hold_results_when_offline,
+             internet_access_check_enabled,
+diff --git a/rust/crates/ou-probe/src/monitors/mod.rs b/rust/crates/ou-probe/src/monitors/mod.rs
+index b2eaec7..6d3856f 100644
+--- a/rust/crates/ou-probe/src/monitors/mod.rs
++++ b/rust/crates/ou-probe/src/monitors/mod.rs
+@@ -91,7 +91,7 @@ use crate::wire::{
+ use async_trait::async_trait;
+ use chrono::Utc;
+ use http::Method;
+-use ou_http_kit::{Hosts, SsrfPolicy};
++use ou_http_kit::{AllowlistEntry, Hosts, SsrfPolicy};
+ use ou_runtime::app_metrics::probe as metrics;
+ use serde_json::Value;
+ use std::collections::BTreeMap;
+@@ -137,6 +137,9 @@ pub struct MonitorExecutor {
+     /// What the requests of Website, API, External Status Page, Custom JavaScript Code and
+     /// Synthetic checks are held to: `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` is about these.
+     ssrf_policy: SsrfPolicy,
++    /// The same for Website, API and External Status Page checks, which may also reach loopback
++    /// addresses with `PROBE_ALLOW_LOOPBACK_MONITORS`.
++    http_policy: SsrfPolicy,
+     /// What the host of any other check (Port, Ping, SSL Certificate, DNS, a database, SNMP, a
+     /// network device, ...) is held to: nothing (`None`), whatever the setting says, as in the
+     /// TS probe. Such a check is how a probe watches the machines of the network it is in. Only
+@@ -190,6 +193,15 @@ impl MonitorExecutor {
+     pub fn from_config(config: &ProbeConfig) -> Self {
+         revocation::cache::caches().set_max_mb(config.crl_cache_max_mb);
+         let ssrf_policy = SsrfPolicy::egress(!config.allow_private_network_monitors);
++        let mut http_policy = ssrf_policy.clone();
++        if config.allow_loopback_monitors {
++            // `localhost` is refused by its name, before its address is looked up.
++            http_policy.allowlist.extend(
++                ["127.0.0.0/8", "::1/128", "localhost", "*.localhost"]
++                    .into_iter()
++                    .filter_map(AllowlistEntry::parse),
++            );
++        }
+         let registry_policy = SsrfPolicy {
+             opaque_errors: ssrf_policy.opaque_errors && config.is_shared_probe(),
+             ..ssrf_policy.clone()
+@@ -213,6 +225,7 @@ impl MonitorExecutor {
+         let ping_program = PingProgram::default();
+         Self {
+             ssrf_policy,
++            http_policy,
+             target_policy,
+             registry_policy,
+             private_network_hint: private_network_hint.clone(),
+@@ -585,6 +598,7 @@ impl MonitorExecutor {
+     pub fn with_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
+         self.target_policy = Some(policy.clone());
+         self.registry_policy = policy.clone();
++        self.http_policy = policy.clone();
+         self.ssrf_policy = policy;
+         self
      }
-     if (family === 6) {
--      return this.checkIpv6(address, blockPrivateAddresses);
-+      verdict = this.checkIpv6(address, blockPrivateAddresses);
-+    }
-+    if (
-+      options?.allowLoopbackAddresses &&
-+      verdict.reason === "loopback address"
-+    ) {
-+      return { blocked: false };
-     }
--    return { blocked: true, reason: "not a valid IP address" };
-+    return verdict;
-   }
- 
-   private static async lookupOnce(
-diff --git a/packages/Probe/Utils/Monitors/HttpMonitorRequest.ts b/packages/Probe/Utils/Monitors/HttpMonitorRequest.ts
-index ed1fe85..d1c3618 100644
---- a/packages/Probe/Utils/Monitors/HttpMonitorRequest.ts
-+++ b/packages/Probe/Utils/Monitors/HttpMonitorRequest.ts
-@@ -386,13 +386,18 @@ export default class HttpMonitorRequest {
-     try {
-       validated = await DataSourceEgressGuard.assertUrlAllowed(
-         urlString,
--        MonitorEgressGuardOptions.forPolicy(
--          {
--            allowPrivateNetworkAddresses: PROBE_ALLOW_PRIVATE_NETWORK_MONITORS,
--            privateNetworkHint: PROBE_PRIVATE_NETWORK_HINT,
--          },
--          options.targetLabel,
--        ),
-+        {
-+          ...MonitorEgressGuardOptions.forPolicy(
-+            {
-+              allowPrivateNetworkAddresses:
-+                PROBE_ALLOW_PRIVATE_NETWORK_MONITORS,
-+              privateNetworkHint: PROBE_PRIVATE_NETWORK_HINT,
-+            },
-+            options.targetLabel,
-+          ),
-+          allowLoopbackAddresses:
-+            process.env["PROBE_ALLOW_LOOPBACK_MONITORS"] === "true",
-+        },
-       );
-     } finally {
-       if (shouldTimeDnsLookup) {
+diff --git a/rust/crates/ou-probe/src/monitors/dispatch.rs b/rust/crates/ou-probe/src/monitors/dispatch.rs
+index c6b97bb..d71732f 100644
+--- a/rust/crates/ou-probe/src/monitors/dispatch.rs
++++ b/rust/crates/ou-probe/src/monitors/dispatch.rs
+@@ -25,7 +25,7 @@ impl MonitorExecutor {
+         let use_head = is_website_head_request(ctx.step, ctx.default_monitor_status_id);
+         let retry_hints = resolve_step_retry_hints(ctx.step, ctx.default_monitor_status_id);
+         resp.monitor_destination = Some(TaggedDestination::Url(dest.clone()));
+-        let mut cfg = HttpMonitorRequestConfig::website(dest, use_head, self.ssrf_policy.clone())
++        let mut cfg = HttpMonitorRequestConfig::website(dest, use_head, self.http_policy.clone())
+             .with_private_network_hint(self.private_network_hint.clone());
+         apply_step_http_options(
+             &mut cfg,
+@@ -86,7 +86,7 @@ impl MonitorExecutor {
+         let retry_hints = resolve_step_retry_hints(ctx.step, ctx.default_monitor_status_id);
+         resp.monitor_destination = Some(TaggedDestination::Url(dest.clone()));
+         let mut cfg =
+-            HttpMonitorRequestConfig::api(dest, method, headers, body, self.ssrf_policy.clone())
++            HttpMonitorRequestConfig::api(dest, method, headers, body, self.http_policy.clone())
+                 .with_private_network_hint(self.private_network_hint.clone());
+         apply_step_http_options(
+             &mut cfg,
+@@ -778,7 +778,7 @@ impl MonitorExecutor {
+                 provider,
+                 scope: PageScope::of_step(cfg),
+                 timeout: resolve_timeout(ctx.step, cfg.get("timeout"), LOOKUP_REQUEST_TIMEOUT_MS),
+-                ssrf_policy: self.ssrf_policy.clone(),
++                ssrf_policy: self.http_policy.clone(),
+                 trusted_cas: self.trusted_cas.clone(),
+                 proxy: self.proxy.clone(),
+                 private_network_hint: Some(self.private_network_hint.clone()),
