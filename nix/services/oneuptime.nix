@@ -391,6 +391,60 @@
           depends_on."oneuptime:provisioning".condition = "process_completed_successfully";
         };
 
+        "oneuptime:local-access-test" = with config.services.oneuptime-app."oneuptime:app"; {
+          inherit namespace;
+          disabled = !disableAuth;
+          command = pkgs.writeShellApplication {
+            name = "oneuptime-local-access-test";
+            runtimeInputs = [
+              pkgs.curl
+              pkgs.jq
+            ];
+            text = ''
+              url="http://127.0.0.1:${toString config.services.nginx."proxies:nginx".port}"
+
+              list() {
+                curl -sS -X POST "$url/api/$1/get-list" \
+                  -H 'Content-Type: application/json' "''${@:2}" \
+                  --data '{"query":{},"select":{"_id":true},"limit":1,"skip":0}'
+              }
+
+              list project | jq -e '.data | length == 1'
+              list user | jq -e '.data | length == 1'
+              list project -H 'apikey: unknown' | jq -e '.data | length == 1'
+              list project -H 'Origin: http://localhost:5173' | jq -e '.data | length == 1'
+
+              # Needs the permissions a sign-in loads, which listing records does not.
+              curl -sS -X POST "$url/api/data-observability/checks/apply" \
+                -H 'Content-Type: application/json' \
+                --data '{"manifest":"checks: []","isDryRun":true}' \
+                | jq -e 'tostring | test("not authorized|Authenticated") | not'
+
+              # Another website, and one whose name was pointed at this machine.
+              list project -H 'Origin: https://example.com' | jq -e 'has("data") | not'
+              list project -H 'Host: example.com' | jq -e 'has("data") | not'
+
+              auto_login() {
+                curl -sS -X POST "$url/api/identity/auto-login" \
+                  -H 'Content-Type: application/json' "$@" --data '{}'
+              }
+
+              auto_login -H "Origin: $url" -H 'Sec-Fetch-Site: same-origin' | jq -e 'has("_id")'
+              auto_login -H 'Origin: https://example.com' | jq -e 'has("_id") | not'
+
+              curl -fsS -X POST "$url/mcp" \
+                -H 'Content-Type: application/json' \
+                -H 'Accept: application/json, text/event-stream' \
+                --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_monitors","arguments":{}}}' \
+                | sed 's/^data: //' | jq -eR 'fromjson? | .result | has("content") and (.isError != true)'
+            '';
+          };
+          depends_on = {
+            "oneuptime:provisioning".condition = "process_completed_successfully";
+            "proxies:nginx".condition = "process_healthy";
+          };
+        };
+
         "oneuptime:provision-test" = with config.services.oneuptime-app."oneuptime:app"; {
           inherit namespace;
           command = pkgs.writeShellApplication {
